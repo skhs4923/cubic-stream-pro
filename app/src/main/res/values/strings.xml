@@ -1,0 +1,201 @@
+<resources>
+    <string name="app_name">Cubic Music</string>
+    <string name="app_tagline">Dual-Engine Audiophile Player</string>
+
+    <!-- Navigation & Sections -->
+    <string name="nav_library">Library</string>
+    <string name="nav_queue">Queue</string>
+    <string name="nav_dsp">Audio &amp; DSP</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Local Scanner & Library -->
+    <string name="section_on_device">On Device</string>
+    <string name="action_scan_device">Scan Device</string>
+    <string name="action_import_audio">Import Audio Files</string>
+    <string name="action_grant_audio_permission">Grant Audio Access</string>
+    <string name="action_shuffle_all">Shuffle All</string>
+    <string name="action_play_all">Play All</string>
+    <string name="action_play_next">Play Next</string>
+    <string name="action_add_to_queue">Add to Queue</string>
+    <string name="action_retry_playback">Retry</string>
+    <string name="search_local_hint">Search songs, artists, albums…</string>
+
+    <!-- Permission & Empty States -->
+    <string name="permission_audio_title">Access Local Audio Library</string>
+    <string name="permission_audio_rationale">Allow Cubic Music to scan your on-device audio tracks via MediaStore, or import individual files with zero permissions.</string>
+    <string name="empty_library_title">No Local Audio Found</string>
+    <string name="empty_library_subtitle">Scan your device storage or import MP3, FLAC, OGG, M4A, or WAV tracks directly into the playback engine.</string>
+    <string name="empty_queue_title">Queue is Empty</string>
+    <string name="empty_queue_subtitle">Tap any song to start playing.</string>
+
+    <!-- Player & Controls -->
+    <string name="cd_album_artwork">Album artwork</string>
+    <string name="cd_play">Play</string>
+    <string name="cd_pause">Pause</string>
+    <string name="cd_skip_next">Skip next</string>
+    <string name="cd_skip_previous">Skip previous</string>
+    <string name="cd_shuffle">Toggle shuffle</string>
+    <string name="cd_repeat">Cycle repeat mode</string>
+    <string name="cd_track_options">Track options</string>
+    <string name="cd_close_player">Collapse player</string>
+    <string name="cd_expand_player">Expand now playing</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_remove_from_queue">Remove from queue</string>
+    <string name="cd_sleep_timer">Sleep timer</string>
+
+    <!-- Audio Engine / DSP -->
+    <string name="dsp_title">Dual-Player Audio Engine</string>
+    <string name="dsp_subtitle">Audio-first track selection, gapless &amp; crossfade transitions, real-time DSP.</string>
+    <string name="dsp_crossfade">Crossfade Duration</string>
+    <string name="dsp_gapless_active">Gapless Mode (0.0s)</string>
+    <string name="dsp_speed">Playback Speed</string>
+    <string name="dsp_pitch">Pitch Shift</string>
+    <string name="dsp_skip_silence">Skip Silence</string>
+    <string name="dsp_skip_silence_desc">Trim silent passages dynamically using ExoPlayer DSP</string>
+    <string name="dsp_volume_norm">Volume Normalization</string>
+    <string name="dsp_volume_norm_desc">Apply loudness enhancer and peak leveling across tracks</string>
+    <string name="dsp_sleep_timer">Sleep Timer</string>
+    <string name="dsp_reset">Reset DSP Defaults</string>
+
+    <!-- Status & Source Labels -->
+    <string name="source_on_device">On Device</string>
+    <string name="source_imported">Imported File</string>
+    <string name="notification_channel_name">Cubic Music Playback</string>
+    <string name="notification_channel_desc">Media playback controls and active audio engine status</string>
+
+    <!-- Phase 2: Playlists, Stats, Custom Cover & Backup -->
+    <string name="nav_playlists_data">Playlists</string>
+    <string name="action_favorites_only">Favorites</string>
+    <string name="action_add_to_playlist">Add to Playlist</string>
+    <string name="action_change_cover">Change Cover Art</string>
+    <string name="action_create_playlist">New Playlist</string>
+    <string name="action_export_backup">Export Backup (.zip)</string>
+    <string name="action_restore_backup">Restore Backup</string>
+    <string name="cd_favorite">Toggle favorite</string>
+    <string name="cd_delete_playlist">Delete playlist</string>
+    <string name="backup_title">Database Backup &amp; Restore</string>
+    <string name="backup_subtitle">Export or restore your complete Room library, playlists, play counts, history, lyrics, DSP settings, and custom cover art.</string>
+
+    <!-- Phase 3: Innertube Discover, Online Search & Sync -->
+    <string name="nav_discover">Discover</string>
+    <string name="search_online_hint">Search songs, artists, albums…</string>
+    <string name="action_delete_all_history">Delete All History</string>
+    <string name="action_refresh_quick_picks">Refresh Quick Picks</string>
+    <string name="action_start_radio">Start Song Radio</string>
+    <string name="section_quick_picks">Quick Picks</string>
+    <string name="section_trending_for_you">Trending &amp; For You</string>
+    <string name="section_moods_genres">Moods &amp; Genres</string>
+    <string name="section_search_history">Recent Searches</string>
+    <string name="empty_search_history">No recent searches yet. Search for any song, artist, or album.</string>
+
+    <!-- Phase 5: Lyrics, Karaoke, CSV Importer, Shazam & Extensions -->
+    <string name="lyrics_title">Lyrics &amp; Karaoke</string>
+    <string name="action_open_lyrics">Lyrics</string>
+    <string name="action_fetch_simpmusic">Fetch from SimpMusic</string>
+    <string name="action_romanize">Romanize</string>
+    <string name="action_translate">Translate</string>
+    <string name="action_edit_lyrics">Edit Lyrics</string>
+    <string name="action_save_lyrics">Save Lyrics</string>
+    <string name="lyrics_empty_hint">No synced or plain lyrics found for this track yet. Try switching providers, tapping Fetch from SimpMusic, or adding custom lyrics.</string>
+    <string name="action_import_csv">Import CSV</string>
+    <string name="csv_import_bubble_title">CSV Playlist Import</string>
+    <string name="cd_collapse_csv_bubble">Toggle CSV import progress</string>
+    <string name="cd_dismiss_csv_bubble">Dismiss completed CSV import</string>
+    <string name="action_identify_song">Identify Song</string>
+    <string name="shazam_listening_title">Listening for Music…</string>
+    <string name="shazam_listening_subtitle">Hold your device near the speaker for a few seconds.</string>
+    <string name="action_search_and_play">Search &amp; Play</string>
+
+    <!-- Phase 6: Theme Engine, Segmented Library & Detail Screens -->
+    <string name="theme_engine_title">Theme &amp; Palette Engine</string>
+    <string name="action_change_theme">Change theme palette</string>
+    <string name="action_view_artist">View Artist</string>
+    <string name="action_view_album">View Album</string>
+
+    <!-- Phase 7: Player Surfaces, Canvas, Visualizers, Comments & Cubic Rewind -->
+    <string name="player_surface_title">Now Playing Surface</string>
+    <string name="visualizer_style_title">Audio Visualizer Mode</string>
+    <string name="canvas_bg_title">Canvas Video Backgrounds</string>
+    <string name="canvas_bg_desc">Loop muted visual canvas art behind the full-screen player</string>
+    <string name="comments_toggle_title">Track Comments</string>
+    <string name="comments_toggle_desc">Show the community comments button inside the player</string>
+    <string name="action_open_comments">Comments</string>
+    <string name="comments_sheet_title">Track Comments</string>
+    <string name="comments_empty_hint">No comments yet for this track. Online tracks from Audius display live listener comments here.</string>
+    <string name="action_open_rewind">Cubic Rewind</string>
+    <string name="rewind_title">Cubic Rewind</string>
+    <string name="rewind_subtitle">Your personal listening recap cards powered by Room analytics</string>
+    <string name="action_play_top_mix">Play Top Mix</string>
+    <string name="cd_player_menu">More player options</string>
+    <string name="cd_close_rewind">Close Cubic Rewind</string>
+
+    <!-- Phase 8: Settings Assistant, Homescreen Widget, Android Auto, Android TV & Release Checker -->
+    <string name="widget_description">Control Cubic Music dual-deck playback right from your home screen.</string>
+    <string name="widget_default_badge">CUBIC MUSIC</string>
+    <string name="widget_default_title">Ready to Play</string>
+    <string name="widget_default_subtitle">Tap to open your library</string>
+    <string name="settings_assistant_title">Settings Assistant</string>
+    <string name="settings_assistant_subtitle">Search any setting or apply 1-tap studio audio &amp; visual presets</string>
+    <string name="settings_assistant_search_hint">Ask or search: crossfade, offline, liquid, widget, auto…</string>
+    <string name="release_checker_title">App Version &amp; GitHub Releases</string>
+    <string name="release_checker_check_now">Check for Updates</string>
+    <string name="release_checker_open_github">View on GitHub</string>
+    <string name="tv_mode_title">Android TV 10-Foot Mode</string>
+    <string name="tv_mode_desc">Switch to D-pad optimized Leanback TV layout (auto-enabled on Android TV)</string>
+    <string name="action_exit_tv_mode">Exit TV Mode</string>
+
+    <!-- Offline Downloads & Notifications -->
+    <string name="download_notification_channel_name">Offline Downloads</string>
+    <string name="download_notification_channel_desc">Shows live progress for offline song and playlist downloads</string>
+    <string name="download_notification_title_default">Downloading Offline Audio</string>
+    <string name="download_notification_preparing">Preparing download queue…</string>
+    <string name="action_download">Download</string>
+    <string name="action_remove_download">Remove Download</string>
+    <string name="action_download_playlist">Download Playlist</string>
+    <string name="action_remove_all_downloads">Remove All Downloads</string>
+    <string name="action_retry_download">Retry Download</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_clean_up_corrupt">Clean Up All</string>
+    <string name="cd_download_status">Offline download status</string>
+    <string name="action_queue">Queue</string>
+    <string name="action_more">More</string>
+    <string name="settings_appearance_title">Appearance</string>
+    <string name="settings_audio_dsp_title">Audio &amp; DSP</string>
+
+    <!-- Spotify-Inspired Navigation & Screen Strings -->
+    <string name="nav_home">Home</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_your_library">Your Library</string>
+    <string name="nav_create">Create</string>
+    <string name="search_what_to_listen">What do you want to listen to?</string>
+    <string name="section_browse_all">Browse all</string>
+    <string name="section_picked_for_you">Picked for you</string>
+    <string name="section_new_releases_for_you">New releases for you</string>
+    <string name="action_follow">Follow</string>
+    <string name="action_following">Following</string>
+    <string name="action_share">Share</string>
+    <string name="cd_profile_settings">Profile and settings</string>
+    <string name="cd_audio_devices">Audio and DSP settings</string>
+    <string name="lyrics_card_title">Lyrics</string>
+    <string name="lyrics_card_tap_hint">Tap or swipe up to view synced lyrics</string>
+
+    <!-- Direct Save / Download from Playback Cache -->
+    <string name="action_save_cached">Save Cached Offline</string>
+    <string name="action_save_all_cached">Save All Cached</string>
+    <string name="cached_save_banner_title">Cached Songs</string>
+    <string name="cached_save_banner_subtitle">Save directly from cache for permanent offline playback</string>
+
+    <!-- Sleep Timer -->
+    <string name="sleep_timer_title">Sleep timer</string>
+    <string name="sleep_timer_fade_hint">Audio fades out smoothly before pausing</string>
+    <string name="sleep_timer_end_of_track">End of track</string>
+    <string name="sleep_timer_end_of_track_subtitle">Pause automatically when this song finishes</string>
+    <string name="sleep_timer_turn_off">Turn off timer</string>
+    <string name="sleep_timer_add_five_min">+5 min</string>
+    <string name="sleep_timer_custom_label">Custom duration</string>
+    <string name="sleep_timer_start">Start</string>
+    <string name="sleep_timer_active_label">Pausing in</string>
+    <string name="sleep_timer_off_label">Off</string>
+</resources>
