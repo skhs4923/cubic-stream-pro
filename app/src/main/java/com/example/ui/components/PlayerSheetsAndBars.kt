@@ -3,8 +3,11 @@ package com.example.ui.components
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,8 +45,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
@@ -91,12 +93,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,6 +106,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -250,8 +251,8 @@ fun MiniPlayerBar(
                     )
                 }
 
-                // Download live-state icon (for online tracks) + Audio/DSP button
-                if (!track.isLocal) {
+                // Audio-device / Download live-state icon
+                if (!track.isLocal && dlState != TrackDownloadVisualState.NotDownloaded) {
                     TrackDownloadActionIcon(
                         state = dlState,
                         onDownload = { onDownloadTrack(track) },
@@ -259,17 +260,18 @@ fun MiniPlayerBar(
                         onCancel = { onCancelDownload(track.mediaId) },
                         modifier = Modifier.testTag("mini_player_download_button"),
                     )
-                }
-                IconButton(
-                    onClick = onOpenDsp,
-                    modifier = Modifier.testTag("mini_player_device_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = stringResource(R.string.nav_dsp),
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(21.dp),
-                    )
+                } else {
+                    IconButton(
+                        onClick = onOpenDsp,
+                        modifier = Modifier.testTag("mini_player_device_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SpeakerGroup,
+                            contentDescription = stringResource(R.string.cd_audio_devices),
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
                 }
 
                 IconButton(
@@ -518,17 +520,16 @@ fun NowPlayingOverlay(
                 // 2. Large Square Rounded Album Art (exact 24.dp side margins from parent column)
                 when (surfaceStyle) {
                     PlayerSurfaceStyle.ALTERNATIVE -> {
-                        val vinylRotation = remember(track.mediaId) { Animatable(0f) }
-                        LaunchedEffect(playbackState.isPlaying, track.mediaId) {
-                            if (playbackState.isPlaying) {
-                                while (true) {
-                                    vinylRotation.animateTo(
-                                        targetValue = vinylRotation.value + 360f,
-                                        animationSpec = tween(durationMillis = 16_000, easing = LinearEasing),
-                                    )
-                                }
-                            }
-                        }
+                        val spinTransition = rememberInfiniteTransition(label = "vinyl_spin")
+                        val discAngle by spinTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 16_000, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart,
+                            ),
+                            label = "vinyl_angle",
+                        )
                         Box(
                             modifier = Modifier
                                 .widthIn(max = 330.dp)
@@ -540,7 +541,7 @@ fun NowPlayingOverlay(
                                 artworkUri = track.artworkUri,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .rotate(vinylRotation.value % 360f)
+                                    .rotate(if (playbackState.isPlaying) discAngle else 0f)
                                     .border(
                                         width = 3.dp,
                                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
@@ -860,8 +861,8 @@ fun NowPlayingOverlay(
                             modifier = Modifier.testTag("now_playing_device_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = stringResource(R.string.nav_dsp),
+                                imageVector = Icons.Rounded.SpeakerGroup,
+                                contentDescription = stringResource(R.string.cd_audio_devices),
                                 tint = Color.White.copy(alpha = 0.8f),
                                 modifier = Modifier.size(22.dp),
                             )
@@ -975,15 +976,26 @@ private fun LyricsPeekCard(
         }
     }
 
-    val currentOnExpandLyrics by rememberUpdatedState(onExpandLyrics)
-
     Surface(
         color = cardColor,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable { currentOnExpandLyrics() }
+            .clickable(onClick = onExpandLyrics)
+            .pointerInput(Unit) {
+                var dragAccumulated = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { dragAccumulated = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        dragAccumulated += dragAmount
+                        if (dragAccumulated < -48f) {
+                            dragAccumulated = 0f
+                            onExpandLyrics()
+                        }
+                    },
+                )
+            }
             .testTag("now_playing_lyrics_button"),
     ) {
         Column(
@@ -1198,10 +1210,8 @@ private fun NowPlayingOverflowMenu(
 fun QueueOverlaySheet(
     visible: Boolean,
     playbackState: PlaybackUiState,
-    resolvingMediaId: String? = null,
     onDismiss: () -> Unit,
     onJumpToIndex: (Int) -> Unit,
-    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onRemoveAt: (Int) -> Unit,
     onClearQueue: () -> Unit,
 ) {
@@ -1319,14 +1329,6 @@ fun QueueOverlaySheet(
                             }
                         }
                     } else {
-                        val stableKeys = remember(queue) {
-                            val seen = HashMap<String, Int>()
-                            queue.map { item ->
-                                val count = seen.getOrDefault(item.mediaId, 0)
-                                seen[item.mediaId] = count + 1
-                                "${item.mediaId}#$count"
-                            }
-                        }
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1335,7 +1337,7 @@ fun QueueOverlaySheet(
                         ) {
                             itemsIndexed(
                                 items = queue,
-                                key = { idx, _ -> stableKeys[idx] },
+                                key = { idx, item -> "${idx}_${item.mediaId}" },
                             ) { index, track ->
                                 val isCurrent = index == playbackState.currentIndex
                                 Row(
@@ -1368,15 +1370,7 @@ fun QueueOverlaySheet(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    if (track.mediaId == resolvingMediaId) {
-                                        CircularProgressIndicator(
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier
-                                                .padding(end = 4.dp)
-                                                .size(16.dp),
-                                        )
-                                    } else if (isCurrent) {
+                                    if (isCurrent) {
                                         Icon(
                                             imageVector = Icons.Rounded.GraphicEq,
                                             contentDescription = null,
@@ -1385,32 +1379,6 @@ fun QueueOverlaySheet(
                                                 .padding(end = 4.dp)
                                                 .size(18.dp),
                                         )
-                                    }
-                                    if (index > 0) {
-                                        IconButton(
-                                            onClick = { onMoveQueueItem(index, index - 1) },
-                                            modifier = Modifier.size(32.dp).testTag("queue_move_up_$index"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ArrowUpward,
-                                                contentDescription = "Move up",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    }
-                                    if (index < queue.lastIndex) {
-                                        IconButton(
-                                            onClick = { onMoveQueueItem(index, index + 1) },
-                                            modifier = Modifier.size(32.dp).testTag("queue_move_down_$index"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ArrowDownward,
-                                                contentDescription = "Move down",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
                                     }
                                     IconButton(
                                         onClick = { onRemoveAt(index) },

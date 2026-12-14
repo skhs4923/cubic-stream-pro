@@ -65,8 +65,6 @@ data class DiscoverUiState(
     val suggestions: List<SearchSuggestion> = emptyList(),
     val searchResult: InnertubeSearchResult? = null,
     val browsingCollection: OnlineCollectionUiState? = null,
-    val collectionStack: List<OnlineCollectionUiState> = emptyList(),
-    val followedArtistIds: Set<String> = emptySet(),
     val activeClientLabel: String = "WEB_REMIX",
     val statusMessage: String? = null,
 )
@@ -75,13 +73,9 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     private val app = application as CubicMusicApplication
     private val innertubeRepo = app.innertubeRepository
-    private val followPrefs = application.getSharedPreferences("cubic_followed_artists", android.content.Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(
-        DiscoverUiState(
-            followedArtistIds = followPrefs.getStringSet("followed_ids", emptySet()).orEmpty().toSet(),
-            activeClientLabel = innertubeRepo.lastWorkingClientName,
-        ),
+        DiscoverUiState(activeClientLabel = innertubeRepo.lastWorkingClientName),
     )
     val uiState: StateFlow<DiscoverUiState> = _uiState.asStateFlow()
 
@@ -167,7 +161,6 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     selectedMoodTitle = null,
                     moodTracks = emptyList(),
                     browsingCollection = null,
-                    collectionStack = emptyList(),
                 )
             }
             val result = innertubeRepo.search(q, filter)
@@ -190,7 +183,6 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     selectedMoodTitle = mood.title,
                     searchResult = null,
                     browsingCollection = null,
-                    collectionStack = emptyList(),
                 )
             }
             val tracks = innertubeRepo.getMoodTracks(mood)
@@ -210,13 +202,8 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     fun openOnlineArtist(artist: InnertubeArtistSummary) {
         browseJob?.cancel()
-        _uiState.update { state ->
-            val pushedStack = state.browsingCollection
-                ?.takeIf { it.browseId != artist.browseId }
-                ?.let { state.collectionStack + it }
-                ?: state.collectionStack
-            state.copy(
-                collectionStack = pushedStack,
+        _uiState.update {
+            it.copy(
                 browsingCollection = OnlineCollectionUiState(
                     type = OnlineCollectionType.ARTIST,
                     browseId = artist.browseId,
@@ -260,13 +247,8 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     fun openOnlineAlbum(album: InnertubeAlbumSummary) {
         browseJob?.cancel()
-        _uiState.update { state ->
-            val pushedStack = state.browsingCollection
-                ?.takeIf { it.browseId != album.browseId }
-                ?.let { state.collectionStack + it }
-                ?: state.collectionStack
-            state.copy(
-                collectionStack = pushedStack,
+        _uiState.update {
+            it.copy(
                 browsingCollection = OnlineCollectionUiState(
                     type = OnlineCollectionType.ALBUM,
                     browseId = album.browseId,
@@ -310,13 +292,8 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     fun openOnlinePlaylist(playlist: InnertubePlaylistSummary) {
         browseJob?.cancel()
-        _uiState.update { state ->
-            val pushedStack = state.browsingCollection
-                ?.takeIf { it.browseId != playlist.browseId }
-                ?.let { state.collectionStack + it }
-                ?: state.collectionStack
-            state.copy(
-                collectionStack = pushedStack,
+        _uiState.update {
+            it.copy(
                 browsingCollection = OnlineCollectionUiState(
                     type = OnlineCollectionType.PLAYLIST,
                     browseId = playlist.browseId,
@@ -356,29 +333,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     fun closeOnlineCollection() {
         browseJob?.cancel()
-        _uiState.update { state ->
-            if (state.collectionStack.isNotEmpty()) {
-                state.copy(
-                    browsingCollection = state.collectionStack.last(),
-                    collectionStack = state.collectionStack.dropLast(1),
-                )
-            } else {
-                state.copy(browsingCollection = null)
-            }
-        }
-    }
-
-    fun toggleFollowArtist(artistId: String) {
-        if (artistId.isBlank()) return
-        _uiState.update { state ->
-            val next = if (artistId in state.followedArtistIds) {
-                state.followedArtistIds - artistId
-            } else {
-                state.followedArtistIds + artistId
-            }
-            followPrefs.edit().putStringSet("followed_ids", next).apply()
-            state.copy(followedArtistIds = next)
-        }
+        _uiState.update { it.copy(browsingCollection = null) }
     }
 
     fun playOnlineTrack(
@@ -428,19 +383,13 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
             result.fold(
                 onSuccess = { playable ->
-                    val isYtIFrame = YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(playable.uri)
                     val queueAudioTracks = tracks.mapIndexed { idx, t ->
                         if (idx == safeIndex) {
                             playable
                         } else {
-                            val fallbackUri = if (isYtIFrame) {
-                                "${YouTubeIFrameFallbackBridge.SCHEME_PREFIX}${t.mediaId}"
-                            } else {
-                                "https://music.youtube.com/watch?v=${t.mediaId}"
-                            }
                             AudioTrack(
                                 mediaId = t.mediaId,
-                                uri = t.directStreamUrl ?: fallbackUri,
+                                uri = t.directStreamUrl ?: "${YouTubeIFrameFallbackBridge.SCHEME_PREFIX}${t.mediaId}",
                                 title = t.title,
                                 artist = t.artists.joinToString(", ").ifBlank { "Unknown Artist" },
                                 album = t.album ?: "YouTube Music",
@@ -451,7 +400,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
 
-                    if (isYtIFrame) {
+                    if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(playable.uri)) {
                         val videoId = YouTubeIFrameFallbackBridge.extractVideoId(playable.uri)
                         PlaybackServiceBridge.dispatch(app) { engine -> engine.stopAndClearQueue() }
                         YouTubeIFrameFallbackBridge.playQueue(queueAudioTracks, safeIndex, videoId)

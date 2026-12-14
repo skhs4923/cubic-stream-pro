@@ -24,9 +24,6 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE mediaId = :mediaId LIMIT 1")
     suspend fun getSongById(mediaId: String): SongEntity?
 
-    @Query("SELECT * FROM songs WHERE mediaId IN (:mediaIds)")
-    suspend fun getSongsByIds(mediaIds: List<String>): List<SongEntity>
-
     @Query("SELECT * FROM songs")
     suspend fun getAllSongsSnapshot(): List<SongEntity>
 
@@ -74,11 +71,7 @@ interface SongDao {
     suspend fun upsertPreservingUserState(incoming: List<SongEntity>) {
         if (incoming.isEmpty()) return
         val dedupedIncoming = incoming.associateBy { it.mediaId }.values.toList()
-        val existingById = dedupedIncoming
-            .map { it.mediaId }
-            .chunked(500)
-            .flatMap { getSongsByIds(it) }
-            .associateBy { it.mediaId }
+        val existingById = getAllSongsSnapshot().associateBy { it.mediaId }
         val toInsert = mutableListOf<SongEntity>()
         val toUpdate = mutableListOf<SongEntity>()
 

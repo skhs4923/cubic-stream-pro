@@ -589,14 +589,8 @@ private fun LocalArtistDetailPage(
     val bgColor = MaterialTheme.colorScheme.background
     val heroArtwork = destination.artworkUri ?: tracks.firstOrNull()?.toAudioTrack()?.artworkUri
     var palette by remember(heroArtwork) { mutableStateOf<ArtworkPaletteColors?>(null) }
-    val followPrefs = remember(context) {
-        context.getSharedPreferences("cubic_followed_artists", android.content.Context.MODE_PRIVATE)
-    }
-    var isFollowing by remember(destination.artistName) {
-        mutableStateOf(
-            followPrefs.getStringSet("followed_ids", emptySet()).orEmpty().contains("local:${destination.artistName}"),
-        )
-    }
+    var isFollowing by rememberSaveable(destination.artistName) { mutableStateOf(true) }
+    var notificationsOn by rememberSaveable(destination.artistName) { mutableStateOf(false) }
     var selectedTab by rememberSaveable(destination.artistName) { mutableStateOf(LocalArtistTab.SONGS) }
 
     LaunchedEffect(heroArtwork) {
@@ -684,19 +678,20 @@ private fun LocalArtistDetailPage(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable {
-                                        val next = !isFollowing
-                                        isFollowing = next
-                                        val currentSet = followPrefs.getStringSet("followed_ids", emptySet()).orEmpty().toMutableSet()
-                                        if (next) currentSet.add("local:${destination.artistName}") else currentSet.remove("local:${destination.artistName}")
-                                        followPrefs.edit().putStringSet("followed_ids", currentSet).apply()
-                                    },
+                                    .clickable { isFollowing = !isFollowing },
                             ) {
                                 Text(
                                     text = stringResource(if (isFollowing) R.string.action_following else R.string.action_follow),
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (isFollowing) Color.White else Color.Black,
                                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                                )
+                            }
+                            IconButton(onClick = { notificationsOn = !notificationsOn }) {
+                                Icon(
+                                    imageVector = if (notificationsOn) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                                    contentDescription = "Notifications",
+                                    tint = if (notificationsOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             IconButton(

@@ -196,8 +196,6 @@ private fun CubicMusicRoot(
     val csvBubbleState by extensionsViewModel.csvBubbleState.collectAsStateWithLifecycle()
     val shazamState by extensionsViewModel.shazamState.collectAsStateWithLifecycle()
     val extensionBanner by extensionsViewModel.extensionStatusBanner.collectAsStateWithLifecycle()
-    val resolvingMediaId by viewModel.resolvingMediaId.collectAsStateWithLifecycle()
-    val discordConnected by extensionsViewModel.discordConnected.collectAsStateWithLifecycle()
 
     val libraryListState = rememberLazyListState()
 
@@ -576,16 +574,6 @@ private fun CubicMusicRoot(
                                         activeDetail = DetailDestination.PlaylistDetail(id, name)
                                     },
                                     onOpenSearchTab = { selectedTab = CubicTab.SEARCH },
-                                    onOpenDownloadedLibrary = {
-                                        viewModel.selectLibrarySegment(com.example.ui.LibrarySegment.DOWNLOADED)
-                                        selectedTab = CubicTab.LIBRARY
-                                    },
-                                    dailyStreak = listeningStats.currentDailyStreak,
-                                    themeSettings = themeSettings,
-                                    hasActiveTrack = playbackState.currentTrack != null,
-                                    onOpenThemeDialog = { themeDialogVisible = true },
-                                    onQuickResume = viewModel::togglePlayPause,
-                                    onOpenRewind = { rewindOverlayVisible = true },
                                 )
                                 CubicTab.SEARCH -> DiscoverSearchScreen(
                                     uiState = discoverState,
@@ -617,7 +605,6 @@ private fun CubicMusicRoot(
                                     onOpenAlbum = discoverViewModel::openOnlineAlbum,
                                     onOpenPlaylist = discoverViewModel::openOnlinePlaylist,
                                     onCloseCollection = discoverViewModel::closeOnlineCollection,
-                                    onToggleFollowArtist = discoverViewModel::toggleFollowArtist,
                                     onDeleteHistoryItem = discoverViewModel::deleteHistoryItem,
                                     onClearAllHistory = discoverViewModel::clearAllHistory,
                                     onIdentifySong = triggerShazamRecognition,
@@ -631,7 +618,6 @@ private fun CubicMusicRoot(
                                     themeSettings = themeSettings,
                                     storageOverview = storageOverview,
                                     visibleSongs = visibleSongs,
-                                    allSongs = allSongs,
                                     downloadedMediaIds = downloadedMediaIds,
                                     cachedMediaIds = cachedMediaIds,
                                     activeDownloads = activeDownloads,
@@ -640,7 +626,6 @@ private fun CubicMusicRoot(
                                     corruptDownloads = corruptDownloads,
                                     playlists = playlists,
                                     activeMediaId = playbackState.currentTrack?.mediaId,
-                                    resolvingMediaId = resolvingMediaId,
                                     isPlaying = playbackState.isPlaying,
                                     onOpenSettings = { settingsOverlayVisible = true },
                                     onOpenCreateSheet = { createSheetVisible = true },
@@ -660,7 +645,6 @@ private fun CubicMusicRoot(
                                     onPlayNext = viewModel::playNext,
                                     onAddToQueue = viewModel::addToQueue,
                                     onAddToPlaylist = viewModel::addSongToPlaylist,
-                                    onRenamePlaylist = viewModel::renamePlaylist,
                                     onDeletePlaylist = viewModel::deletePlaylist,
                                     onPlayPlaylist = { id -> viewModel.playPlaylist(id) },
                                     onRequestCustomArtwork = { mediaId ->
@@ -731,11 +715,6 @@ private fun CubicMusicRoot(
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     }
                 },
-                discordConnected = discordConnected,
-                onConnectDiscord = { token, appId ->
-                    extensionsViewModel.connectDiscordRpc(token, appId.takeIf { it.isNotBlank() })
-                },
-                onDisconnectDiscord = extensionsViewModel::disconnectDiscordRpc,
             )
         }
 
@@ -803,30 +782,10 @@ private fun CubicMusicRoot(
                 )
             },
             onViewArtist = { artist, art ->
-                val hasLocal = allSongs.any { it.artist.equals(artist, ignoreCase = true) }
-                if (hasLocal) {
-                    activeDetail = DetailDestination.ArtistDetail(artist, art)
-                } else {
-                    activeDetail = null
-                    selectedTab = CubicTab.SEARCH
-                    discoverViewModel.executeSearch(
-                        queryOverride = artist,
-                        filterOverride = com.cubicmusic.innertube.SearchFilter.ARTISTS,
-                    )
-                }
+                activeDetail = DetailDestination.ArtistDetail(artist, art)
             },
             onViewAlbum = { album, artist, art ->
-                val hasLocal = allSongs.any { it.album.equals(album, ignoreCase = true) }
-                if (hasLocal) {
-                    activeDetail = DetailDestination.AlbumDetail(album, artist, art)
-                } else {
-                    activeDetail = null
-                    selectedTab = CubicTab.SEARCH
-                    discoverViewModel.executeSearch(
-                        queryOverride = listOf(album, artist).filter { it.isNotBlank() }.joinToString(" "),
-                        filterOverride = com.cubicmusic.innertube.SearchFilter.ALBUMS,
-                    )
-                }
+                activeDetail = DetailDestination.AlbumDetail(album, artist, art)
             },
         )
 
@@ -834,10 +793,8 @@ private fun CubicMusicRoot(
         QueueOverlaySheet(
             visible = queueSheetVisible,
             playbackState = playbackState,
-            resolvingMediaId = resolvingMediaId,
             onDismiss = { queueSheetVisible = false },
             onJumpToIndex = viewModel::jumpToQueueIndex,
-            onMoveQueueItem = viewModel::moveQueueItem,
             onRemoveAt = viewModel::removeFromQueue,
             onClearQueue = viewModel::clearQueue,
         )

@@ -190,24 +190,10 @@ class LyricsEngine(
             httpClient.newCall(searchReq).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val arr = JSONArray(resp.body?.string().orEmpty())
-                    val targetSec = durationMs / 1000.0
-                    var fallbackEntry: LyricsResult? = null
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
-                        val parsed = parseLrcLibEntry(mediaId, obj) ?: continue
-                        val entryDur = obj.optDouble("duration", -1.0)
-                        if (durationMs > 0L && entryDur > 0.0) {
-                            if (kotlin.math.abs(entryDur - targetSec) <= 15.0) {
-                                return parsed
-                            }
-                            if (fallbackEntry == null) {
-                                fallbackEntry = parsed
-                            }
-                        } else {
-                            return parsed
-                        }
+                        parseLrcLibEntry(mediaId, obj)?.let { return it }
                     }
-                    fallbackEntry?.let { return it }
                 }
             }
         } catch (t: Throwable) {
@@ -247,19 +233,9 @@ class LyricsEngine(
     }
 
     private fun fetchFromYoutubeTimedText(mediaId: String): LyricsResult? {
-        if (mediaId.startsWith("local_") || mediaId.startsWith("saf_") || mediaId.startsWith("audius_")) return null
-        val deviceLang = Locale.getDefault().language.takeIf { it.isNotBlank() } ?: "en"
-        val langs = listOf(deviceLang, "en").distinct()
-        for (lang in langs) {
-            val result = tryFetchTimedTextForLang(mediaId, lang)
-            if (result != null) return result
-        }
-        return null
-    }
-
-    private fun tryFetchTimedTextForLang(mediaId: String, lang: String): LyricsResult? {
+        if (mediaId.startsWith("local_") || mediaId.startsWith("saf_")) return null
         return try {
-            val url = "https://www.youtube.com/api/timedtext?v=${URLEncoder.encode(mediaId, "UTF-8")}&lang=$lang&fmt=json3"
+            val url = "https://www.youtube.com/api/timedtext?v=${URLEncoder.encode(mediaId, "UTF-8")}&lang=en&fmt=json3"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", USER_AGENT)

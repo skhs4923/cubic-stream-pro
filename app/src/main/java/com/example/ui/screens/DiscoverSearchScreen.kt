@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -47,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -129,7 +129,6 @@ fun DiscoverSearchScreen(
     onOpenAlbum: (InnertubeAlbumSummary) -> Unit = {},
     onOpenPlaylist: (InnertubePlaylistSummary) -> Unit = {},
     onCloseCollection: () -> Unit = {},
-    onToggleFollowArtist: (String) -> Unit = {},
     onDeleteHistoryItem: (String) -> Unit,
     onClearAllHistory: () -> Unit,
     onIdentifySong: () -> Unit = {},
@@ -159,8 +158,6 @@ fun DiscoverSearchScreen(
             onCancelCollectionDownloads = onCancelCollectionDownloads,
             onRemoveAllCollectionDownloads = onRemoveAllCollectionDownloads,
             onOpenAlbum = onOpenAlbum,
-            isFollowing = collection.browseId in uiState.followedArtistIds,
-            onToggleFollow = { onToggleFollowArtist(collection.browseId) },
             modifier = modifier,
         )
         return
@@ -169,6 +166,7 @@ fun DiscoverSearchScreen(
     var searchModeActive by rememberSaveable { mutableStateOf(false) }
     val isInSearchMode = searchModeActive || uiState.query.isNotBlank() || uiState.searchResult != null
     val focusRequester = remember { FocusRequester() }
+    val followedArtists = remember { mutableStateMapOf<String, Boolean>() }
 
     BackHandler(enabled = isInSearchMode || uiState.selectedMoodTitle != null) {
         if (uiState.selectedMoodTitle != null) {
@@ -195,8 +193,10 @@ fun DiscoverSearchScreen(
             activeDownloads = activeDownloads,
             downloadEntries = downloadEntries,
             focusRequester = focusRequester,
-            followedArtists = uiState.followedArtistIds,
-            onToggleFollowArtist = onToggleFollowArtist,
+            followedArtists = followedArtists,
+            onToggleFollowArtist = { id ->
+                followedArtists[id] = !(followedArtists[id] ?: false)
+            },
             onQueryChange = onQueryChange,
             onSubmitSearch = onSubmitSearch,
             onFilterChange = onFilterChange,
@@ -278,30 +278,6 @@ fun DiscoverSearchScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            } else if (uiState.moodTracks.isEmpty()) {
-                item(key = "mood_empty") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "No tracks found for ${uiState.selectedMoodTitle}",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
-                        )
-                        Text(
-                            text = "Check your connection or try another category.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        TextButton(onClick = onClearMood) {
-                            Text("Back to Browse")
-                        }
                     }
                 }
             } else {
@@ -394,30 +370,12 @@ fun DiscoverSearchScreen(
             }
 
             item(key = "browse_all_title") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.section_browse_all),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
-                    )
-                    IconButton(
-                        onClick = onRefreshQuickPicks,
-                        modifier = Modifier.testTag("discover_refresh_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.action_refresh_quick_picks),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
+                Text(
+                    text = stringResource(R.string.section_browse_all),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
 
             if (moods.isEmpty() && uiState.isLoadingFeed) {
@@ -450,8 +408,8 @@ fun DiscoverSearchScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        pair.forEach { mood ->
-                            val paletteIdx = displayMoods.indexOf(mood).coerceAtLeast(0) % BrowseCategoryPalette.size
+                        pair.forEachIndexed { idx, mood ->
+                            val paletteIdx = (displayMoods.indexOf(mood).coerceAtLeast(0) + idx) % BrowseCategoryPalette.size
                             val cardColor = BrowseCategoryPalette[paletteIdx]
                             BrowseCategoryCard(
                                 title = mood.title,
@@ -520,7 +478,7 @@ private fun ActiveSearchView(
     activeDownloads: Map<String, ActiveDownloadState>,
     downloadEntries: Map<String, DownloadEntryEntity>,
     focusRequester: FocusRequester,
-    followedArtists: Set<String>,
+    followedArtists: Map<String, Boolean>,
     onToggleFollowArtist: (String) -> Unit,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String?) -> Unit,
@@ -830,7 +788,7 @@ private fun ActiveSearchView(
                         (uiState.selectedFilter == SearchFilter.ALL || uiState.selectedFilter == SearchFilter.ARTISTS)
                     ) {
                         item(key = "top_artist_${topArtist.browseId}") {
-                            val following = topArtist.browseId in followedArtists
+                            val following = followedArtists[topArtist.browseId] == true
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1065,15 +1023,9 @@ private fun ActiveSearchView(
                         }
                     }
 
-                    val hasVisibleResults = when (uiState.selectedFilter) {
-                        SearchFilter.ALL -> searchResult.tracks.isNotEmpty() || searchResult.artists.isNotEmpty() ||
-                            searchResult.albums.isNotEmpty() || searchResult.playlists.isNotEmpty()
-                        SearchFilter.SONGS -> searchResult.tracks.isNotEmpty()
-                        SearchFilter.ARTISTS -> searchResult.artists.isNotEmpty()
-                        SearchFilter.ALBUMS -> searchResult.albums.isNotEmpty()
-                        SearchFilter.PLAYLISTS -> searchResult.playlists.isNotEmpty()
-                    }
-                    if (!hasVisibleResults) {
+                    if (searchResult.tracks.isEmpty() && searchResult.artists.isEmpty() &&
+                        searchResult.albums.isEmpty() && searchResult.playlists.isEmpty()
+                    ) {
                         item(key = "no_search_results") {
                             Column(
                                 modifier = Modifier

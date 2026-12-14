@@ -152,11 +152,11 @@ class PoTokenAndSignatureEngine(
 
         val baseUrl = params["url"]?.takeIf { it.isNotBlank() } ?: return null
         val sig = params["s"]
-        if (!sig.isNullOrBlank()) {
-            Timber.d("Skipping ciphered stream format (no JS signature decipherer available)")
-            return null
-        }
-        return baseUrl
+        val sigParam = params["sp"]?.takeIf { it.isNotBlank() } ?: "sig"
+        if (sig.isNullOrBlank()) return baseUrl
+
+        val sep = if (baseUrl.contains("?")) "&" else "?"
+        return "$baseUrl$sep$sigParam=${URLEncoder.encode(sig, "UTF-8")}"
     }
 
     /**

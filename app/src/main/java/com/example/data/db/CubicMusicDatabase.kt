@@ -34,7 +34,7 @@ import com.example.data.db.entities.SongEntity
         SearchHistoryEntity::class,
         AccountSessionEntity::class,
     ],
-    version = 3,
+    version = 2,
     exportSchema = false,
 )
 abstract class CubicMusicDatabase : RoomDatabase() {
@@ -74,30 +74,6 @@ abstract class CubicMusicDatabase : RoomDatabase() {
             }
         }
 
-        /**
-         * Non-destructive migration from v2 to v3:
-         * persists YTM session cookies across restarts and deduplicates synced browseId playlists.
-         */
-        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE account_sessions ADD COLUMN cookieHeader TEXT")
-                db.execSQL(
-                    """
-                    DELETE FROM playlists
-                    WHERE browseId IS NOT NULL
-                      AND playlistId NOT IN (
-                          SELECT MIN(playlistId)
-                          FROM playlists
-                          WHERE browseId IS NOT NULL
-                          GROUP BY browseId
-                      )
-                    """.trimIndent(),
-                )
-                db.execSQL("DROP INDEX IF EXISTS index_playlists_browseId")
-                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_playlists_browseId ON playlists(browseId)")
-            }
-        }
-
         @Volatile
         private var instance: CubicMusicDatabase? = null
 
@@ -108,7 +84,7 @@ abstract class CubicMusicDatabase : RoomDatabase() {
                     CubicMusicDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2)
                     .build()
                     .also { instance = it }
             }

@@ -119,8 +119,6 @@ fun OnlineCollectionDetailView(
     onCancelCollectionDownloads: (Collection<String>) -> Unit,
     onRemoveAllCollectionDownloads: (Collection<String>) -> Unit,
     onOpenAlbum: (InnertubeAlbumSummary) -> Unit,
-    isFollowing: Boolean = false,
-    onToggleFollow: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler { onBack() }
@@ -141,8 +139,6 @@ fun OnlineCollectionDetailView(
             onRemoveDownload = onRemoveDownload,
             onCancelDownload = onCancelDownload,
             onOpenAlbum = onOpenAlbum,
-            isFollowing = isFollowing,
-            onToggleFollow = onToggleFollow,
             modifier = modifier,
         )
     } else {
@@ -564,13 +560,13 @@ private fun OnlineArtistPageView(
     onRemoveDownload: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
     onOpenAlbum: (InnertubeAlbumSummary) -> Unit,
-    isFollowing: Boolean = false,
-    onToggleFollow: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val bgColor = MaterialTheme.colorScheme.background
     var palette by remember(collection.artworkUrl) { mutableStateOf<ArtworkPaletteColors?>(null) }
+    var isFollowing by rememberSaveable(collection.browseId) { mutableStateOf(false) }
+    var notificationsOn by rememberSaveable(collection.browseId) { mutableStateOf(false) }
     var selectedTab by rememberSaveable(collection.browseId) { mutableStateOf(ArtistPageTab.SONGS) }
 
     LaunchedEffect(collection.artworkUrl) {
@@ -668,7 +664,7 @@ private fun OnlineArtistPageView(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { onToggleFollow() }
+                                    .clickable { isFollowing = !isFollowing }
                                     .testTag("artist_follow_button"),
                             ) {
                                 Text(
@@ -676,6 +672,17 @@ private fun OnlineArtistPageView(
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (isFollowing) Color.White else Color.Black,
                                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { notificationsOn = !notificationsOn },
+                                modifier = Modifier.testTag("artist_notifications_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (notificationsOn) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                                    contentDescription = "Artist notifications",
+                                    tint = if (notificationsOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
 

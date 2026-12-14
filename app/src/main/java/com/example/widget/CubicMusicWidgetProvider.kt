@@ -49,19 +49,13 @@ class CubicMusicWidgetProvider : AppWidgetProvider() {
                 requestUpdate(context)
             }
             ACTION_SKIP_NEXT -> {
-                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-                    YouTubeIFrameFallbackBridge.skipToNext()
-                } else {
-                    PlaybackServiceBridge.dispatch(context.applicationContext) { it.skipToNext() }
-                }
+                YouTubeIFrameFallbackBridge.stopAndDeactivate()
+                PlaybackServiceBridge.dispatch(context.applicationContext) { it.skipToNext() }
                 requestUpdate(context)
             }
             ACTION_SKIP_PREV -> {
-                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-                    YouTubeIFrameFallbackBridge.skipToPrevious()
-                } else {
-                    PlaybackServiceBridge.dispatch(context.applicationContext) { it.skipToPrevious() }
-                }
+                YouTubeIFrameFallbackBridge.stopAndDeactivate()
+                PlaybackServiceBridge.dispatch(context.applicationContext) { it.skipToPrevious() }
                 requestUpdate(context)
             }
         }

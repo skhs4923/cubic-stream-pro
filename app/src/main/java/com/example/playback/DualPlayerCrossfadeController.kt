@@ -173,7 +173,6 @@ class DualPlayerCrossfadeController(
             lastKnownPositionMs = 0L
             consecutiveErrorCount = 0
             failedClientsForCurrentTrack.clear()
-            preResolveNextTrackIfStale()
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -188,14 +187,6 @@ class DualPlayerCrossfadeController(
 
     init {
         activeDeck.addListener(activePlayerListener)
-        YouTubeIFrameFallbackBridge.onCheckSleepTimerEndOfTrack = {
-            if (_uiState.value.sleepTimerEndOfTrack) {
-                _uiState.update { it.copy(sleepTimerEndOfTrack = false, isPlaying = false) }
-                true
-            } else {
-                false
-            }
-        }
         ensurePositionTicker()
     }
 
@@ -219,7 +210,7 @@ class DualPlayerCrossfadeController(
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setContentType(C.CONTENT_TYPE_MUSIC)
             .build()
 
         val loadControl = DefaultLoadControl.Builder()
@@ -305,7 +296,6 @@ class DualPlayerCrossfadeController(
 
             // Never hand ytiframe:// URIs to ExoPlayer — route cleanly to official YouTube IFrame Player
             if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(targetTrack.uri)) {
-                queueTracks = resolvedQueue.toMutableList()
                 activeDeck.pause()
                 activeDeck.stop()
                 _uiState.update { it.copy(error = null, isBuffering = false) }
@@ -347,7 +337,6 @@ class DualPlayerCrossfadeController(
             lastKnownPositionMs = 0L
             onTrackStartedPlaying(queueTracks[safeIndex])
             syncStateFromActiveDeck()
-            preResolveNextTrackIfStale()
         }
     }
 
@@ -400,16 +389,6 @@ class DualPlayerCrossfadeController(
         syncStateFromActiveDeck()
     }
 
-    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
-        if (fromIndex !in queueTracks.indices || toIndex !in queueTracks.indices || fromIndex == toIndex) return
-        val moved = queueTracks.removeAt(fromIndex)
-        queueTracks.add(toIndex, moved)
-        if (activeDeck.mediaItemCount > maxOf(fromIndex, toIndex)) {
-            activeDeck.moveMediaItem(fromIndex, toIndex)
-        }
-        syncStateFromActiveDeck()
-    }
-
     fun jumpToQueueIndex(index: Int) {
         if (index !in queueTracks.indices) return
         cancelCrossfade()
@@ -423,10 +402,6 @@ class DualPlayerCrossfadeController(
     }
 
     fun togglePlayPause() {
-        if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-            YouTubeIFrameFallbackBridge.togglePlayPause()
-            return
-        }
         if (activeDeck.mediaItemCount == 0) return
         if (activeDeck.isPlaying) {
             lastKnownPositionMs = activeDeck.currentPosition.coerceAtLeast(0L)
@@ -448,21 +423,12 @@ class DualPlayerCrossfadeController(
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         lastKnownPositionMs = clamped
-        if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-            YouTubeIFrameFallbackBridge.seekTo(clamped)
-            _uiState.update { it.copy(positionMs = clamped) }
-            return
-        }
         activeDeck.seekTo(clamped)
         _uiState.update { it.copy(positionMs = clamped) }
     }
 
     fun skipToNext() {
         cancelCrossfade()
-        if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-            YouTubeIFrameFallbackBridge.skipToNext()
-            return
-        }
         val nextIdx = activeDeck.currentMediaItemIndex + 1
         if (nextIdx in queueTracks.indices && YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(queueTracks[nextIdx].uri)) {
             handoffQueueIndexToYouTubeIFrame(nextIdx)
@@ -484,10 +450,6 @@ class DualPlayerCrossfadeController(
 
     fun skipToPrevious() {
         cancelCrossfade()
-        if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-            YouTubeIFrameFallbackBridge.skipToPrevious()
-            return
-        }
         if (activeDeck.currentPosition > 3_500L) {
             activeDeck.seekTo(0L)
         } else if (activeDeck.hasPreviousMediaItem()) {
@@ -906,11 +868,6 @@ class DualPlayerCrossfadeController(
     }
 
     private fun beginDualDeckCrossfade(nextIndex: Int, fadeDurationMs: Long) {
-        val nextTrack = queueTracks.getOrNull(nextIndex) ?: return
-        if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(nextTrack.uri)) {
-            return
-        }
-
         isCrossfadeRunning = true
         _uiState.update { it.copy(isCrossfading = true) }
 
@@ -918,45 +875,19 @@ class DualPlayerCrossfadeController(
         val incoming = standbyDeck
         val incomingDeckLabel = if (incoming === deckA) "Deck A" else "Deck B"
 
+        val mediaItems = queueTracks.map { it.toMediaItem() }
+        incoming.setMediaItems(mediaItems, nextIndex, 0L)
+        incoming.shuffleModeEnabled = outgoing.shuffleModeEnabled
+        incoming.repeatMode = outgoing.repeatMode
+        applyDspToPlayer(incoming, dspSettings)
+        incoming.volume = 0f
+        incoming.prepare()
+        incoming.playWhenReady = true
+
         crossfadeJob?.cancel()
         crossfadeJob = scope.launch {
-            if (storageSettings.offlineModeEnabled && !isLocalOrFileUri(nextTrack.uri)) {
-                val cached = cacheCheckResolver?.invoke(nextTrack.mediaId, nextTrack.uri) == true
-                if (!cached) {
-                    isCrossfadeRunning = false
-                    _uiState.update { it.copy(isCrossfading = false) }
-                    return@launch
-                }
-            }
-
-            val mediaItems = queueTracks.map { it.toMediaItem() }
-            incoming.setMediaItems(mediaItems, nextIndex, 0L)
-            incoming.shuffleModeEnabled = outgoing.shuffleModeEnabled
-            incoming.repeatMode = outgoing.repeatMode
-            applyDspToPlayer(incoming, dspSettings)
-            incoming.volume = 0f
-            incoming.prepare()
-            incoming.playWhenReady = true
-
-            // Wait briefly for incoming deck to reach STATE_READY before fading out outgoing audio
-            val maxWaitMs = minOf(fadeDurationMs / 2L, 2_000L).coerceAtLeast(300L)
-            var waitedMs = 0L
-            while (isActive && incoming.playbackState != Player.STATE_READY && waitedMs < maxWaitMs) {
-                if (incoming.playerError != null || incoming.playbackState == Player.STATE_IDLE) {
-                    cancelCrossfade()
-                    return@launch
-                }
-                delay(50L)
-                waitedMs += 50L
-            }
-            if (incoming.playbackState != Player.STATE_READY) {
-                cancelCrossfade()
-                return@launch
-            }
-
-            val effectiveFadeMs = (fadeDurationMs - waitedMs).coerceAtLeast(300L)
             val stepMs = 50L
-            val totalSteps = (effectiveFadeMs / stepMs).toInt().coerceAtLeast(6)
+            val totalSteps = (fadeDurationMs / stepMs).toInt().coerceAtLeast(6)
             for (step in 1..totalSteps) {
                 val t = step.toFloat() / totalSteps.toFloat()
                 outgoing.volume = cos(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
@@ -1033,33 +964,6 @@ class DualPlayerCrossfadeController(
             }
         } catch (t: Throwable) {
             Timber.w(t, "LoudnessEnhancer unavailable on this audio output device")
-        }
-    }
-
-    private fun preResolveNextTrackIfStale() {
-        val nextIdx = activeDeck.nextMediaItemIndex
-        if (nextIdx == C.INDEX_UNSET || nextIdx !in queueTracks.indices) return
-        val nextTrack = queueTracks[nextIdx]
-        if (isLocalOrFileUri(nextTrack.uri) ||
-            YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(nextTrack.uri) ||
-            !isStaleDirectRemoteUri(nextTrack) ||
-            storageSettings.offlineModeEnabled ||
-            streamRecoveryResolver == null
-        ) {
-            return
-        }
-        scope.launch {
-            val fresh = streamRecoveryResolver.invoke(nextTrack, emptySet(), null) ?: return@launch
-            if (nextIdx in queueTracks.indices &&
-                queueTracks[nextIdx].mediaId == nextTrack.mediaId &&
-                activeDeck.currentMediaItemIndex != nextIdx
-            ) {
-                queueTracks[nextIdx] = fresh
-                if (!YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(fresh.uri)) {
-                    activeDeck.replaceMediaItem(nextIdx, fresh.toMediaItem())
-                }
-                syncStateFromActiveDeck()
-            }
         }
     }
 

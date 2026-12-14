@@ -248,15 +248,15 @@ class CubicDownloadAndCacheManager(
             else -> track.uri
         }
         val actualCached = maxOf(mediaIdBytes, uriBytes)
-        if (actualCached <= 0L) return@withContext
         val contentLength = ContentMetadata.getContentLength(cache.getContentMetadata(activeKey))
         val effectiveTotal = contentLength.takeIf { it > 0L } ?: track.sizeBytes
         val isComplete = effectiveTotal > 4_096L && cache.isCached(activeKey, 0L, effectiveTotal)
+        val storedCachedBytes = actualCached.coerceAtLeast(track.sizeBytes.coerceAtLeast(64_000L))
         database.downloadAndCacheDao().upsertCacheEntry(
             PlaybackCacheEntity(
                 mediaId = track.mediaId,
                 cacheKey = activeKey,
-                cachedBytes = actualCached,
+                cachedBytes = storedCachedBytes,
                 totalBytes = effectiveTotal,
                 isComplete = isComplete,
                 lastAccessedAtMs = System.currentTimeMillis(),
@@ -266,26 +266,8 @@ class CubicDownloadAndCacheManager(
     }
 
     suspend fun updateMaxCacheSizeBytes(newMaxBytes: Long) = withContext(Dispatchers.IO) {
-        val clamped = newMaxBytes.coerceIn(64L * 1024L * 1024L, 4096L * 1024L * 1024L)
-        maxCacheBytes = clamped
+        maxCacheBytes = newMaxBytes.coerceIn(64L * 1024L * 1024L, 4096L * 1024L * 1024L)
         enforceCacheCapInDb()
-        evictExcessSimpleCacheBytes(clamped)
-    }
-
-    private fun evictExcessSimpleCacheBytes(targetMaxBytes: Long) {
-        val cache = simpleCache ?: return
-        runCatching {
-            if (cache.cacheSpace <= targetMaxBytes) return
-            val keysOldestFirst = cache.keys.sortedBy { key ->
-                cache.getCachedSpans(key).minOfOrNull { it.lastTouchTimestamp } ?: 0L
-            }
-            for (key in keysOldestFirst) {
-                if (cache.cacheSpace <= targetMaxBytes) break
-                runCatching { cache.removeResource(key) }
-            }
-        }.onFailure {
-            Timber.w(it, "Failed to trim SimpleCache to %d bytes", targetMaxBytes)
-        }
     }
 
     private suspend fun enforceCacheCapInDb() {
@@ -705,24 +687,18 @@ class CubicDownloadAndCacheManager(
                     excludeClients = excludedClients,
                 )
                 val resolved = resolvedResult.getOrElse { err ->
-                    val errMsg = err.message ?: "Stream resolution failed"
-                    lastFailureMessage = errMsg
+                    lastFailureMessage = err.message ?: "Stream resolution failed"
                     if (attempt < MAX_DOWNLOAD_ATTEMPTS) {
                         delay(attempt * 500L)
                         continue
                     }
-                    markFailedDownload(mediaId, errMsg)
+                    markFailedDownload(mediaId, lastFailureMessage!!)
                     return
                 }
 
                 if (!resolved.uri.startsWith("http://") && !resolved.uri.startsWith("https://")) {
-                    val reason = if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(resolved.uri)) {
-                        "Track is stream-restricted (YouTube IFrame only) and cannot be downloaded offline"
-                    } else {
-                        "Direct offline audio stream unavailable for this track"
-                    }
-                    lastFailureMessage = reason
-                    markFailedDownload(mediaId, reason)
+                    lastFailureMessage = "Direct offline audio stream unavailable for this track"
+                    markFailedDownload(mediaId, lastFailureMessage!!)
                     return
                 }
 
@@ -762,12 +738,11 @@ class CubicDownloadAndCacheManager(
 
                 when (outcome) {
                     is StreamDownloadOutcome.Paused -> {
-                        // Preserve partFile on disk so resume can continue without losing downloaded bytes
+                        runCatching { partFile.delete() }
                         return
                     }
                     is StreamDownloadOutcome.Http403 -> {
-                        val errMsg = outcome.message
-                        lastFailureMessage = errMsg
+                        lastFailureMessage = outcome.message
                         Timber.w("Download HTTP 403 for %s via %s — evicting & advancing fallback", mediaId, resolved.resolvedClientName)
                         innertubeRepository.evictCachedStream(mediaId, resolved.uri)
                         resolved.resolvedClientName?.let { clientName ->
@@ -781,18 +756,17 @@ class CubicDownloadAndCacheManager(
                             delay(150L)
                             continue
                         }
-                        markFailedDownload(mediaId, errMsg)
+                        markFailedDownload(mediaId, lastFailureMessage ?: "HTTP 403 after retries")
                         return
                     }
                     is StreamDownloadOutcome.RetryableError -> {
-                        val errMsg = outcome.message
-                        lastFailureMessage = errMsg
+                        lastFailureMessage = outcome.message
                         runCatching { partFile.delete() }
                         if (attempt < MAX_DOWNLOAD_ATTEMPTS) {
                             delay(attempt * 600L)
                             continue
                         }
-                        markFailedDownload(mediaId, errMsg)
+                        markFailedDownload(mediaId, lastFailureMessage ?: "Download failed after retries")
                         return
                     }
                     is StreamDownloadOutcome.FatalCorrupt -> {
@@ -950,14 +924,14 @@ class CubicDownloadAndCacheManager(
             }
 
             // Case 1: Compatible partial cache hit — copy cached prefix directly from SimpleCache, then fetch only missing tail!
-            val tailChunk = preloadedChunkBytes
-            if (partialCache != null && startOffset > 0L && totalBytes > 0L && tailChunk != null) {
+            if (partialCache != null && startOffset > 0L && totalBytes > 0L && preloadedChunkBytes != null) {
                 val copiedPrefix = copyCachePrefixToFile(
                     cacheKey = partialCache.cacheKey,
                     length = startOffset,
                     destFile = partFile,
                 )
                 if (copiedPrefix == startOffset) {
+                    val tailChunk = preloadedChunkBytes!!
                     RandomAccessFile(partFile, "rw").use { raf ->
                         raf.setLength(totalBytes)
                         val channel = raf.channel
@@ -1125,7 +1099,7 @@ class CubicDownloadAndCacheManager(
                                             lastChunkErr = StreamDownloadOutcome.Http403("HTTP 403 ($clientLabel)")
                                             return@use
                                         }
-                                        206 -> {
+                                        200, 206 -> {
                                             val bytes = resp.body?.bytes()
                                             val expectedLen = (range.last - range.first + 1L).toInt()
                                             if (bytes != null && bytes.size >= expectedLen) {
@@ -1137,9 +1111,6 @@ class CubicDownloadAndCacheManager(
                                             } else {
                                                 lastChunkErr = StreamDownloadOutcome.RetryableError("Short chunk read")
                                             }
-                                        }
-                                        200 -> {
-                                            lastChunkErr = StreamDownloadOutcome.RetryableError("Server ignored Range header (HTTP 200)")
                                         }
                                         else -> {
                                             lastChunkErr = StreamDownloadOutcome.RetryableError("HTTP ${resp.code} on range chunk")

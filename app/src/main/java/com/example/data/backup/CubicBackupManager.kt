@@ -124,7 +124,6 @@ class CubicBackupManager(
 
             var artworkBundled = 0
             val customArtworkDir = File(context.filesDir, "custom_artwork")
-            val importedArtworkDir = File(context.filesDir, "imported_artwork")
 
             context.contentResolver.openOutputStream(destinationUri)?.use { rawOut ->
                 ZipOutputStream(rawOut).use { zip ->
@@ -139,15 +138,6 @@ class CubicBackupManager(
                     if (customArtworkDir.exists() && customArtworkDir.isDirectory) {
                         customArtworkDir.listFiles()?.filter { it.isFile }?.forEach { artFile ->
                             zip.putNextEntry(ZipEntry("$ARTWORK_PREFIX${artFile.name}"))
-                            artFile.inputStream().use { it.copyTo(zip) }
-                            zip.closeEntry()
-                            artworkBundled++
-                        }
-                    }
-
-                    if (importedArtworkDir.exists() && importedArtworkDir.isDirectory) {
-                        importedArtworkDir.listFiles()?.filter { it.isFile }?.forEach { artFile ->
-                            zip.putNextEntry(ZipEntry("$IMPORTED_ARTWORK_PREFIX${artFile.name}"))
                             artFile.inputStream().use { it.copyTo(zip) }
                             zip.closeEntry()
                             artworkBundled++
@@ -180,7 +170,6 @@ class CubicBackupManager(
             var manifestBytes: ByteArray? = null
             var payloadBytes: ByteArray? = null
             val extractedArtwork = mutableMapOf<String, ByteArray>()
-            val extractedImportedArtwork = mutableMapOf<String, ByteArray>()
 
             context.contentResolver.openInputStream(sourceUri)?.use { rawIn ->
                 ZipInputStream(rawIn).use { zip ->
@@ -195,12 +184,6 @@ class CubicBackupManager(
                                     val safeFileName = File(entry.name.removePrefix(ARTWORK_PREFIX)).name
                                     if (safeFileName.isNotBlank() && !safeFileName.contains("..")) {
                                         extractedArtwork[safeFileName] = bytes
-                                    }
-                                }
-                                entry.name.startsWith(IMPORTED_ARTWORK_PREFIX) -> {
-                                    val safeFileName = File(entry.name.removePrefix(IMPORTED_ARTWORK_PREFIX)).name
-                                    if (safeFileName.isNotBlank() && !safeFileName.contains("..")) {
-                                        extractedImportedArtwork[safeFileName] = bytes
                                     }
                                 }
                             }
@@ -219,12 +202,6 @@ class CubicBackupManager(
             val manifest = manifestAdapter.fromJson(rawManifest.toString(Charsets.UTF_8))
                 ?: return@withContext BackupOperationResult.Failure("Corrupt backup manifest")
 
-            if (manifest.formatVersion <= 0 || manifest.formatVersion > BackupManifest.CURRENT_FORMAT_VERSION) {
-                return@withContext BackupOperationResult.Failure(
-                    "Unsupported backup format version: ${manifest.formatVersion}",
-                )
-            }
-
             val computedSha = sha256Hex(rawPayload)
             if (manifest.payloadSha256 != computedSha) {
                 return@withContext BackupOperationResult.Failure("Backup integrity check failed (SHA-256 mismatch)")
@@ -233,17 +210,11 @@ class CubicBackupManager(
             val payload = payloadAdapter.fromJson(rawPayload.toString(Charsets.UTF_8))
                 ?: return@withContext BackupOperationResult.Failure("Failed to parse library backup payload")
 
-            // Unpack custom & imported artwork files into app-internal storage
+            // Unpack custom artwork files into app-internal storage
             val customArtworkDir = File(context.filesDir, "custom_artwork").apply { mkdirs() }
-            val importedArtworkDir = File(context.filesDir, "imported_artwork").apply { mkdirs() }
             var restoredArtCount = 0
             extractedArtwork.forEach { (fileName, bytes) ->
                 val dest = File(customArtworkDir, fileName)
-                FileOutputStream(dest).use { it.write(bytes) }
-                restoredArtCount++
-            }
-            extractedImportedArtwork.forEach { (fileName, bytes) ->
-                val dest = File(importedArtworkDir, fileName)
                 FileOutputStream(dest).use { it.write(bytes) }
                 restoredArtCount++
             }
@@ -273,11 +244,8 @@ class CubicBackupManager(
                 if (payload.lyrics.isNotEmpty()) {
                     database.lyricsDao().upsertLyricsRaw(payload.lyrics)
                 }
-                val existingDownloads = payload.downloads.filter { entry ->
-                    entry.localFilePath.isNotBlank() && File(entry.localFilePath).exists()
-                }
-                if (existingDownloads.isNotEmpty()) {
-                    database.downloadAndCacheDao().upsertDownloadsRaw(existingDownloads)
+                if (payload.downloads.isNotEmpty()) {
+                    database.downloadAndCacheDao().upsertDownloadsRaw(payload.downloads)
                 }
                 if (payload.searchHistory.isNotEmpty()) {
                     database.searchAndSessionDao().upsertSearchHistoryRaw(payload.searchHistory)
@@ -326,7 +294,6 @@ class CubicBackupManager(
         private const val ENTRY_MANIFEST = "manifest.json"
         private const val ENTRY_PAYLOAD = "library_snapshot.json"
         private const val ARTWORK_PREFIX = "custom_artwork/"
-        private const val IMPORTED_ARTWORK_PREFIX = "imported_artwork/"
         const val DEFAULT_BACKUP_FILENAME = "cubic_music_backup.zip"
     }
 }

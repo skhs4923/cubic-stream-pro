@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -35,7 +34,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalIconButton
@@ -53,7 +51,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -95,7 +92,6 @@ fun CubicRewindOverlay(
 
         val pagerState = rememberPagerState(pageCount = { 4 })
         val scope = rememberCoroutineScope()
-        val context = LocalContext.current
 
         val topSongs = remember(allSongs) {
             allSongs
@@ -179,40 +175,14 @@ fun CubicRewindOverlay(
                             style = MaterialTheme.typography.titleLarge,
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                val topSongText = topSongs.firstOrNull()?.let { "${it.title} by ${it.artist}" } ?: "my favorite tracks"
-                                val topArtistText = stats.topArtist ?: "my top artists"
-                                val summary = buildString {
-                                    append("My Cubic Rewind (${listenerPersona.first}): ")
-                                    append("${formatTotalDuration(stats.totalListeningMs)} across ${stats.totalPlays} plays. ")
-                                    append("Top artist: $topArtistText. Top track: $topSongText.")
-                                }
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, summary)
-                                }
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share Cubic Rewind"))
-                                }
-                            },
-                            modifier = Modifier.testTag("rewind_share_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Share,
-                                contentDescription = stringResource(R.string.action_share),
-                            )
-                        }
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.testTag("rewind_close_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.cd_close_rewind),
-                            )
-                        }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("rewind_close_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.cd_close_rewind),
+                        )
                     }
                 }
 

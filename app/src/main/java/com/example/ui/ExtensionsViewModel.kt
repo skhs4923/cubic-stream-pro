@@ -89,7 +89,8 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
     private val _shazamState = MutableStateFlow(ShazamUiState())
     val shazamState: StateFlow<ShazamUiState> = _shazamState.asStateFlow()
 
-    val discordConnected: StateFlow<Boolean> = discordRpcClient.connectionState
+    private val _discordConnected = MutableStateFlow(false)
+    val discordConnected: StateFlow<Boolean> = _discordConnected.asStateFlow()
 
     private val _extensionStatusBanner = MutableStateFlow<String?>(null)
     val extensionStatusBanner: StateFlow<String?> = _extensionStatusBanner.asStateFlow()
@@ -460,14 +461,16 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
 
     // ---- Discord Rich Presence ----
 
-    fun connectDiscordRpc(userToken: String, appId: String? = null) {
+    fun connectDiscordRpc(userToken: String) {
         if (userToken.isBlank()) return
-        discordRpcClient.connect(userToken, appId)
-        _extensionStatusBanner.value = "Connecting Discord Rich Presence…"
+        discordRpcClient.connect(userToken)
+        _discordConnected.value = true
+        _extensionStatusBanner.value = "Discord Rich Presence connected"
     }
 
     fun disconnectDiscordRpc() {
         discordRpcClient.disconnect()
+        _discordConnected.value = false
         _extensionStatusBanner.value = "Discord Rich Presence disconnected"
     }
 

@@ -1,9 +1,5 @@
 package com.example.ui.screens
 
-import android.appwidget.AppWidgetManager
-import android.content.ComponentName
-import android.os.Build
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,8 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -49,21 +43,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -80,16 +68,13 @@ import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.PlayerSurfaceStyle
 import com.example.ui.theme.ThemeSettings
 import com.example.ui.theme.VisualizerStyle
-import com.example.widget.CubicMusicWidgetProvider
 import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
 fun QueueScreen(
     playbackState: PlaybackUiState,
-    resolvingMediaId: String? = null,
     onJumpToIndex: (Int) -> Unit,
-    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onRemoveAt: (Int) -> Unit,
     onClearQueue: () -> Unit,
     modifier: Modifier = Modifier,
@@ -164,17 +149,9 @@ fun QueueScreen(
                 }
             }
         } else {
-            val stableKeys = remember(queue) {
-                val seen = HashMap<String, Int>()
-                queue.map { item ->
-                    val count = seen.getOrDefault(item.mediaId, 0)
-                    seen[item.mediaId] = count + 1
-                    "${item.mediaId}#$count"
-                }
-            }
             itemsIndexed(
                 items = queue,
-                key = { idx, _ -> stableKeys[idx] },
+                key = { idx, item -> "${idx}_${item.mediaId}" },
             ) { index, track ->
                 val isCurrent = index == playbackState.currentIndex
                 Surface(
@@ -218,51 +195,13 @@ fun QueueScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (track.mediaId == resolvingMediaId) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .size(18.dp),
-                            )
-                        } else if (isCurrent) {
+                        if (isCurrent) {
                             Icon(
                                 imageVector = Icons.Rounded.GraphicEq,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(end = 6.dp),
                             )
-                        }
-                        if (index > 0) {
-                            IconButton(
-                                onClick = { onMoveQueueItem(index, index - 1) },
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .testTag("queue_move_up_$index"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowUpward,
-                                    contentDescription = "Move up",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                        if (index < queue.lastIndex) {
-                            IconButton(
-                                onClick = { onMoveQueueItem(index, index + 1) },
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .testTag("queue_move_down_$index"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowDownward,
-                                    contentDescription = "Move down",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
                         }
                         IconButton(
                             onClick = { onRemoveAt(index) },
@@ -307,12 +246,8 @@ fun AudioEngineDspScreen(
     onEnterTvMode: () -> Unit = {},
     onCheckUpdates: () -> Unit = {},
     onOpenReleaseUrl: (String) -> Unit = {},
-    discordConnected: Boolean = false,
-    onConnectDiscord: (String, String) -> Unit = { _, _ -> },
-    onDisconnectDiscord: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     val dsp = playbackState.dspSettings
     val sleepPresets = listOf(0 to "Off", 5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
     val cachePresetsMb = listOf(128, 256, 512, 1024, 2048)
@@ -558,7 +493,6 @@ fun AudioEngineDspScreen(
                         }
                     }
                 }
-                var selectedSleepPreset by remember { mutableStateOf<Int?>(null) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -566,41 +500,23 @@ fun AudioEngineDspScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     sleepPresets.forEach { (mins, label) ->
-                        val isSelected = if (mins == 0) {
-                            !playbackState.isSleepTimerActive
-                        } else {
-                            playbackState.isSleepTimerActive &&
-                                !playbackState.sleepTimerEndOfTrack &&
-                                selectedSleepPreset == mins
-                        }
+                        val isOffSelected = mins == 0 && !playbackState.isSleepTimerActive
                         FilterChip(
-                            selected = isSelected,
-                            onClick = {
-                                selectedSleepPreset = if (mins <= 0) null else mins
-                                onSelectSleepTimer(mins)
-                            },
+                            selected = isOffSelected,
+                            onClick = { onSelectSleepTimer(mins) },
                             label = { Text(label) },
                             modifier = Modifier.testTag("sleep_timer_chip_$mins"),
                         )
                     }
                     FilterChip(
                         selected = playbackState.sleepTimerEndOfTrack,
-                        onClick = {
-                            selectedSleepPreset = null
-                            onSelectSleepTimerEndOfTrack()
-                        },
+                        onClick = onSelectSleepTimerEndOfTrack,
                         label = { Text(stringResource(R.string.sleep_timer_end_of_track)) },
                         modifier = Modifier.testTag("sleep_timer_chip_end_of_track"),
                     )
-                    val isCustomSelected = playbackState.isSleepTimerActive &&
-                        !playbackState.sleepTimerEndOfTrack &&
-                        selectedSleepPreset !in sleepPresets.mapNotNull { if (it.first > 0) it.first else null }
                     FilterChip(
-                        selected = isCustomSelected,
-                        onClick = {
-                            selectedSleepPreset = null
-                            onOpenSleepTimerSheet()
-                        },
+                        selected = false,
+                        onClick = onOpenSleepTimerSheet,
                         label = { Text("Custom…") },
                         modifier = Modifier.testTag("sleep_timer_chip_custom"),
                     )
@@ -739,32 +655,7 @@ fun AudioEngineDspScreen(
             }
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            val manager = AppWidgetManager.getInstance(context)
-                            val provider = ComponentName(context, CubicMusicWidgetProvider::class.java)
-                            if (manager.isRequestPinAppWidgetSupported) {
-                                manager.requestPinAppWidget(provider, null, null)
-                            } else {
-                                Toast.makeText(
-                                    context,
-                                    "Add Cubic Music from your launcher's Widgets drawer",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        } else {
-                            Toast.makeText(
-                                context,
-                                "Add Cubic Music from your launcher's Widgets drawer",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                    .padding(vertical = 4.dp)
-                    .testTag("pin_widget_row"),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -772,67 +663,10 @@ fun AudioEngineDspScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Home Screen Widget", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Tap to pin artwork & playback controls to your home screen",
+                        "Artwork and playback controls on your launcher",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            // Discord Rich Presence
-            var discordTokenDraft by remember { mutableStateOf("") }
-            var discordAppIdDraft by remember { mutableStateOf("") }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Discord Rich Presence", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = if (discordConnected) "Connected" else "Disconnected",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (discordConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (!discordConnected) {
-                    OutlinedTextField(
-                        value = discordTokenDraft,
-                        onValueChange = { discordTokenDraft = it },
-                        label = { Text("Discord User Token") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("discord_token_input"),
-                    )
-                    OutlinedTextField(
-                        value = discordAppIdDraft,
-                        onValueChange = { discordAppIdDraft = it },
-                        label = { Text("Discord App ID (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("discord_appid_input"),
-                    )
-                    FilledTonalButton(
-                        onClick = { onConnectDiscord(discordTokenDraft, discordAppIdDraft) },
-                        enabled = discordTokenDraft.isNotBlank(),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("discord_connect_button"),
-                    ) {
-                        Text("Connect Discord RPC")
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onDisconnectDiscord,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("discord_disconnect_button"),
-                    ) {
-                        Text("Disconnect Discord RPC")
-                    }
                 }
             }
 

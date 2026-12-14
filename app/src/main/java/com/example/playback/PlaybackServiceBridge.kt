@@ -39,27 +39,11 @@ object PlaybackServiceBridge {
 
     fun ensureConnected(context: Context) {
         val appContext = context.applicationContext
-        val existing = mediaController
-        if (existing != null && existing.isConnected) return
-        if (existing != null) {
-            runCatching { existing.release() }
-            mediaController = null
-        }
+        if (mediaController != null) return
         bridgeScope.launch {
             try {
                 val token = SessionToken(appContext, ComponentName(appContext, PlayerServiceModern::class.java))
-                val controller = MediaController.Builder(appContext, token)
-                    .setListener(
-                        object : MediaController.Listener {
-                            override fun onDisconnected(controller: MediaController) {
-                                if (mediaController === controller) {
-                                    mediaController = null
-                                }
-                            }
-                        },
-                    )
-                    .buildAsync()
-                    .await()
+                val controller = MediaController.Builder(appContext, token).buildAsync().await()
                 mediaController = controller
                 Timber.d("Connected MediaController to PlayerServiceModern")
             } catch (t: Throwable) {

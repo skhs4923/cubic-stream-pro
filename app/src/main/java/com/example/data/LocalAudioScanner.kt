@@ -22,22 +22,12 @@ enum class LocalSortOrder(val label: String) {
     DURATION_DESC("Longest First"),
 }
 
-sealed interface MediaStoreScanResult {
-    data class Success(val tracks: List<AudioTrack>) : MediaStoreScanResult
-    data class PermissionDenied(val reason: String) : MediaStoreScanResult
-    data class Error(val reason: String) : MediaStoreScanResult
-}
-
 /**
  * Production on-device audio scanner supporting:
  * 1. MediaStore.Audio.Media full-device scanning (API 24..36 scoped-storage compliant).
  * 2. Zero-permission Storage Access Framework (SAF) audio file import with embedded cover extraction.
  */
 class LocalAudioScanner(private val context: Context) {
-
-    @Volatile
-    var lastScanError: String? = null
-        private set
 
     private val artworkCacheDir: File by lazy {
         File(context.filesDir, "imported_artwork").apply { mkdirs() }
@@ -46,19 +36,7 @@ class LocalAudioScanner(private val context: Context) {
     suspend fun scanMediaStore(
         sortOrder: LocalSortOrder = LocalSortOrder.TITLE_ASC,
         minDurationMs: Long = 3_000L,
-    ): List<AudioTrack> {
-        return when (val result = scanMediaStoreWithStatus(sortOrder, minDurationMs)) {
-            is MediaStoreScanResult.Success -> result.tracks
-            is MediaStoreScanResult.PermissionDenied,
-            is MediaStoreScanResult.Error -> emptyList()
-        }
-    }
-
-    suspend fun scanMediaStoreWithStatus(
-        sortOrder: LocalSortOrder = LocalSortOrder.TITLE_ASC,
-        minDurationMs: Long = 3_000L,
-    ): MediaStoreScanResult = withContext(Dispatchers.IO) {
-        lastScanError = null
+    ): List<AudioTrack> = withContext(Dispatchers.IO) {
         val tracks = mutableListOf<AudioTrack>()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -157,17 +135,13 @@ class LocalAudioScanner(private val context: Context) {
             }
         } catch (se: SecurityException) {
             Timber.w(se, "Audio storage permission not granted yet; returning empty MediaStore list")
-            val msg = "Audio storage permission not granted"
-            lastScanError = msg
-            return@withContext MediaStoreScanResult.PermissionDenied(msg)
+            return@withContext emptyList()
         } catch (t: Throwable) {
             Timber.e(t, "Error scanning MediaStore audio files")
-            val msg = t.localizedMessage ?: "Failed to scan device audio"
-            lastScanError = msg
-            return@withContext MediaStoreScanResult.Error(msg)
+            return@withContext emptyList()
         }
 
-        MediaStoreScanResult.Success(sortTracksStably(tracks, sortOrder))
+        sortTracksStably(tracks, sortOrder)
     }
 
     /**

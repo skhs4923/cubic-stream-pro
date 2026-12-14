@@ -139,75 +139,11 @@ object CSVLocaleManager {
         return cells
     }
 
-    /**
-     * RFC-4180 multi-line CSV record parser supporting quoted fields with embedded newlines,
-     * escaped quotes (`""`), and embedded delimiters.
-     */
-    fun parseCsvRecords(reader: java.io.Reader, delimiter: Char): List<List<String>> {
-        val records = mutableListOf<List<String>>()
-        val currentRow = mutableListOf<String>()
-        val currentCell = StringBuilder()
-        var inQuotes = false
-        var prevChar = -1
-
-        while (true) {
-            val code = reader.read()
-            if (code == -1) break
-            val ch = code.toChar()
-            when {
-                ch == '"' -> {
-                    if (inQuotes) {
-                        reader.mark(1)
-                        val next = reader.read()
-                        if (next == '"'.code) {
-                            currentCell.append('"')
-                        } else {
-                            if (next != -1) reader.reset()
-                            inQuotes = false
-                        }
-                    } else {
-                        inQuotes = true
-                    }
-                }
-                ch == delimiter && !inQuotes -> {
-                    currentRow += currentCell.toString().trim()
-                    currentCell.setLength(0)
-                }
-                (ch == '\n' || ch == '\r') && !inQuotes -> {
-                    if (ch == '\n' && prevChar == '\r'.code) {
-                        prevChar = code
-                        continue
-                    }
-                    currentRow += currentCell.toString().trim()
-                    currentCell.setLength(0)
-                    if (currentRow.any { it.isNotEmpty() }) {
-                        records += currentRow.toList()
-                    }
-                    currentRow.clear()
-                }
-                else -> currentCell.append(ch)
-            }
-            prevChar = code
-        }
-
-        if (currentCell.isNotEmpty() || currentRow.isNotEmpty()) {
-            currentRow += currentCell.toString().trim()
-            if (currentRow.any { it.isNotEmpty() }) {
-                records += currentRow.toList()
-            }
-        }
-        return records
-    }
-
-    fun parseDurationToMs(raw: String?, isMillisecondsColumn: Boolean? = null): Long? {
+    fun parseDurationToMs(raw: String?): Long? {
         val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         // Milliseconds or plain seconds
         clean.toLongOrNull()?.let { numeric ->
-            return when (isMillisecondsColumn) {
-                true -> numeric
-                false -> numeric * 1000L
-                null -> if (numeric >= 30_000L) numeric else numeric * 1000L
-            }
+            return if (numeric > 10_000L) numeric else numeric * 1000L
         }
         // mm:ss or hh:mm:ss
         val parts = clean.split(":").mapNotNull { it.toLongOrNull() }

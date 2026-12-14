@@ -105,6 +105,7 @@ class VisualizerHelper(
             _isHardwareActive.value = true
             Timber.d("VisualizerHelper attached to audioSessionId=%d", audioSessionId)
         } catch (t: Throwable) {
+            hardwareUnsupported = true
             Timber.d(t, "Hardware Visualizer unavailable for session %d; using reactive visual engine", audioSessionId)
             release()
         }

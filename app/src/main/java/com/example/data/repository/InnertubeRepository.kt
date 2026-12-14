@@ -25,12 +25,8 @@ import com.example.data.db.entities.PlaylistEntity
 import com.example.data.db.entities.SearchHistoryEntity
 import com.example.data.db.entities.SongEntity
 import com.example.playback.StreamClientPreferences
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 
@@ -51,7 +47,6 @@ class InnertubeRepository(
     private val syncManager = YtmSessionSyncManager(client)
     private val streamUrlCache = ConcurrentHashMap<String, StreamSourceCandidate>()
     private val streamUserAgentByUrl = ConcurrentHashMap<String, String>()
-    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
         streamClientPreferences?.let { prefs ->
@@ -62,10 +57,6 @@ class InnertubeRepository(
                 client.setPreferredDirectClient(saved)
                 Timber.i("Restored persisted last-working stream client: %s", saved.clientName)
             }
-        }
-        repoScope.launch {
-            runCatching { restorePersistedSession() }
-                .onFailure { Timber.w(it, "Failed to restore persisted YTM session") }
         }
     }
 
@@ -287,21 +278,6 @@ class InnertubeRepository(
         }
     }
 
-    suspend fun restorePersistedSession() {
-        val saved = db.searchAndSessionDao().observeActiveSession().first() ?: return
-        if (!saved.isUserLoggedOut && !saved.cookieHeader.isNullOrBlank()) {
-            client.updateSessionContext(
-                InnertubeSessionContext(
-                    authUser = saved.authUser,
-                    pageId = saved.pageId,
-                    cookieHeader = saved.cookieHeader,
-                    isUserLoggedOut = false,
-                ),
-            )
-            Timber.i("Restored persisted YTM session for %s", saved.accountName)
-        }
-    }
-
     suspend fun saveAccountSession(
         accountName: String,
         authUser: String,
@@ -324,7 +300,6 @@ class InnertubeRepository(
                 pageId = pageId?.takeIf { it.isNotBlank() },
                 isActive = true,
                 isUserLoggedOut = false,
-                cookieHeader = cookieHeader,
             ),
         )
         return syncActiveSession(context)

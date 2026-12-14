@@ -102,14 +102,12 @@ class CanvasResolver(
                 if (!resp.isSuccessful) return null
                 val root = JSONObject(resp.body?.string().orEmpty())
                 val item = root.optJSONObject("tracks")?.optJSONArray("items")?.optJSONObject(0) ?: return null
-                // Spotify public /v1/search does not expose looping MP4 Canvas videos;
-                // never return MP3 preview_url or HTML open.spotify.com links as a video Canvas.
-                val canvasVideoUrl = item.optString("canvas_url")
-                    .takeIf { it.startsWith("http") && (it.endsWith(".mp4") || it.contains("video")) }
-                    ?: return null
+                val preview = item.optString("preview_url").takeIf { it.startsWith("http") }
+                val spotifyTrackId = item.optString("id").takeIf { it.isNotBlank() } ?: return null
+                val canvasEndpointUrl = preview ?: "https://open.spotify.com/track/$spotifyTrackId"
                 CanvasAsset(
                     mediaId = mediaId,
-                    videoUrl = canvasVideoUrl,
+                    videoUrl = canvasEndpointUrl,
                     source = "Spotify Canvas",
                 )
             }

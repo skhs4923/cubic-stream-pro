@@ -229,7 +229,7 @@ fun CubicTvConsoleScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = if (track != null) "NOW PLAYING" else "CUBIC MUSIC TV",
+                                text = if (track != null) "NOW PLAYING • ${playbackState.activeDeckLabel.uppercase()}" else "CUBIC MUSIC TV",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -287,7 +287,7 @@ fun CubicTvConsoleScreen(
                 item(key = "tv_quick_picks_shelf") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = "Trending & Quick Picks",
+                            text = "Trending on Audius",
                             style = MaterialTheme.typography.titleLarge,
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -374,6 +374,7 @@ private fun TvNavButton(
         modifier = Modifier
             .fillMaxWidth()
             .onFocusChanged { focused = it.isFocused }
+            .focusable()
             .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
@@ -413,6 +414,7 @@ private fun TvMediaCard(
         modifier = Modifier
             .width(176.dp)
             .onFocusChanged { focused = it.isFocused }
+            .focusable()
             .border(
                 width = if (focused) 2.5.dp else 1.dp,
                 color = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),

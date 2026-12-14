@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -51,7 +50,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -60,7 +58,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,7 +65,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -92,7 +88,6 @@ import com.example.playback.ActiveDownloadState
 import com.example.ui.LibrarySegment
 import com.example.ui.LocalLibraryUiState
 import com.example.ui.StorageOverviewState
-import com.example.ui.components.AlphabetIndexScroller
 import com.example.ui.components.DownloadDropdownMenuItem
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackDownloadActionIcon
@@ -100,7 +95,6 @@ import com.example.ui.components.TrackDownloadVisualState
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.resolveTrackDownloadState
 import com.example.ui.theme.ThemeSettings
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -113,7 +107,6 @@ fun LocalLibraryScreen(
     themeSettings: ThemeSettings,
     storageOverview: StorageOverviewState,
     visibleSongs: List<SongEntity>,
-    allSongs: List<SongEntity> = emptyList(),
     downloadedMediaIds: Set<String>,
     cachedMediaIds: Set<String>,
     activeDownloads: Map<String, ActiveDownloadState> = emptyMap(),
@@ -122,7 +115,6 @@ fun LocalLibraryScreen(
     corruptDownloads: List<DownloadEntryEntity>,
     playlists: List<PlaylistWithCount>,
     activeMediaId: String?,
-    resolvingMediaId: String? = null,
     isPlaying: Boolean,
     onOpenSettings: () -> Unit = {},
     onOpenCreateSheet: () -> Unit = {},
@@ -142,7 +134,6 @@ fun LocalLibraryScreen(
     onPlayNext: (AudioTrack) -> Unit,
     onAddToQueue: (AudioTrack) -> Unit,
     onAddToPlaylist: (Long, String, AudioTrack) -> Unit,
-    onRenamePlaylist: (Long, String) -> Unit = { _, _ -> },
     onDeletePlaylist: (Long, String) -> Unit = { _, _ -> },
     onPlayPlaylist: (Long) -> Unit = {},
     onRequestCustomArtwork: (String) -> Unit,
@@ -164,68 +155,8 @@ fun LocalLibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     var playlistPickerTarget by remember { mutableStateOf<AudioTrack?>(null) }
-    var renamePlaylistTarget by remember { mutableStateOf<PlaylistWithCount?>(null) }
-    var renameDraft by remember { mutableStateOf("") }
-    var deletePlaylistTarget by remember { mutableStateOf<PlaylistWithCount?>(null) }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
     var showPlaylistsOnly by rememberSaveable { mutableStateOf(false) }
-    val coroutineScope = rememberCoroutineScope()
-    val songsById = remember(allSongs) { allSongs.associateBy { it.mediaId } }
-    val searchQ = libraryState.searchQuery.trim().lowercase()
-    val filteredPlaylists = remember(playlists, searchQ) {
-        if (searchQ.isEmpty()) playlists else playlists.filter { it.playlist.name.lowercase().contains(searchQ) }
-    }
-
-    renamePlaylistTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renamePlaylistTarget = null },
-            title = { Text("Rename Playlist") },
-            text = {
-                OutlinedTextField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it },
-                    singleLine = true,
-                    placeholder = { Text("Playlist name") },
-                    modifier = Modifier.fillMaxWidth().testTag("rename_playlist_input"),
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val trimmed = renameDraft.trim()
-                        if (trimmed.isNotEmpty()) {
-                            onRenamePlaylist(target.playlist.playlistId, trimmed)
-                            renamePlaylistTarget = null
-                        }
-                    },
-                    modifier = Modifier.testTag("confirm_rename_playlist_button"),
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamePlaylistTarget = null }) { Text("Cancel") }
-            },
-        )
-    }
-
-    deletePlaylistTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deletePlaylistTarget = null },
-            title = { Text("Delete Playlist?") },
-            text = { Text("Delete \"${target.playlist.name}\"? Songs in your library won't be removed.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeletePlaylist(target.playlist.playlistId, target.playlist.name)
-                        deletePlaylistTarget = null
-                    },
-                    modifier = Modifier.testTag("confirm_delete_playlist_button"),
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletePlaylistTarget = null }) { Text("Cancel") }
-            },
-        )
-    }
 
     playlistPickerTarget?.let { targetTrack ->
         AlertDialog(
@@ -270,27 +201,11 @@ fun LocalLibraryScreen(
         )
     }
 
-    val showAlphabetScroller = !showPlaylistsOnly &&
-        libraryState.selectedSegment != LibrarySegment.CORRUPT &&
-        visibleSongs.size >= 10 &&
-        (libraryState.sortOrder == LocalSortOrder.TITLE_ASC || libraryState.sortOrder == LocalSortOrder.ARTIST_ASC)
-    val availableLetters = remember(visibleSongs, libraryState.sortOrder) {
-        visibleSongs.mapNotNull { song ->
-            val key = if (libraryState.sortOrder == LocalSortOrder.ARTIST_ASC) song.artist else song.title
-            key.trim().firstOrNull()?.uppercaseChar()?.takeIf { it.isLetter() }
-        }.distinct().sorted()
-    }
-
-    Row(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
     LazyColumn(
         state = listState,
-        modifier = Modifier
-            .weight(1f)
+        modifier = modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .testTag("local_library_list"),
         contentPadding = PaddingValues(top = 12.dp, bottom = 128.dp),
     ) {
@@ -467,7 +382,7 @@ fun LocalLibraryScreen(
 
         // 3. Playlists View (or compact Playlists section when in All Songs)
         if (showPlaylistsOnly) {
-            if (filteredPlaylists.isEmpty()) {
+            if (playlists.isEmpty()) {
                 item(key = "empty_playlists") {
                     Column(
                         modifier = Modifier
@@ -477,28 +392,24 @@ fun LocalLibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = if (searchQ.isNotEmpty()) "No matching playlists" else "No playlists yet",
+                            text = "No playlists yet",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White,
                         )
                         Text(
-                            text = if (searchQ.isNotEmpty()) "Try a different search query." else "Create your first playlist or import a CSV from the Create button.",
+                            text = "Create your first playlist or import a CSV from the Create button.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             } else {
-                items(filteredPlaylists, key = { "pl_row_${it.playlist.playlistId}" }) { item ->
+                items(playlists, key = { "pl_row_${it.playlist.playlistId}" }) { item ->
                     PlaylistLibraryRow(
                         item = item,
                         onOpen = { onOpenPlaylistDetail(item.playlist.playlistId, item.playlist.name) },
                         onPlay = { onPlayPlaylist(item.playlist.playlistId) },
-                        onRename = {
-                            renameDraft = item.playlist.name
-                            renamePlaylistTarget = item
-                        },
-                        onDelete = { deletePlaylistTarget = item },
+                        onDelete = { onDeletePlaylist(item.playlist.playlistId, item.playlist.name) },
                     )
                 }
             }
@@ -536,12 +447,6 @@ fun LocalLibraryScreen(
                     }
                 }
                 items(corruptDownloads, key = { "corrupt_${it.mediaId}" }) { corrupt ->
-                    val matchedSong = songsById[corrupt.mediaId]
-                    val displayTitle = matchedSong?.title ?: corrupt.mediaId
-                    val displaySubtitle = listOfNotNull(
-                        matchedSong?.artist,
-                        corrupt.errorMessage ?: "Integrity check failed",
-                    ).joinToString(" • ")
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -550,19 +455,11 @@ fun LocalLibraryScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            Text(corrupt.mediaId, style = MaterialTheme.typography.bodyLarge, color = Color.White)
                             Text(
-                                text = displayTitle,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = displaySubtitle,
+                                text = corrupt.errorMessage ?: "Integrity check failed",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         TextButton(onClick = { onRedownloadCorrupt(corrupt.mediaId) }) { Text("Retry") }
@@ -573,9 +470,9 @@ fun LocalLibraryScreen(
         } else {
             // Compact Playlists strip inside ALL_SONGS or DOWNLOADED
             val shownPlaylists = if (libraryState.selectedSegment == LibrarySegment.DOWNLOADED) {
-                if (searchQ.isEmpty()) downloadedPlaylists else downloadedPlaylists.filter { it.playlist.name.lowercase().contains(searchQ) }
-            } else if (libraryState.selectedSegment == LibrarySegment.ALL_SONGS) {
-                if (searchQ.isEmpty()) playlists.take(4) else filteredPlaylists
+                downloadedPlaylists
+            } else if (libraryState.selectedSegment == LibrarySegment.ALL_SONGS && libraryState.searchQuery.isBlank()) {
+                playlists.take(4)
             } else {
                 emptyList()
             }
@@ -589,11 +486,7 @@ fun LocalLibraryScreen(
                         } else null,
                         onOpen = { onOpenPlaylistDetail(pl.playlist.playlistId, pl.playlist.name) },
                         onPlay = { onPlayPlaylist(pl.playlist.playlistId) },
-                        onRename = {
-                            renameDraft = pl.playlist.name
-                            renamePlaylistTarget = pl
-                        },
-                        onDelete = { deletePlaylistTarget = pl },
+                        onDelete = { onDeletePlaylist(pl.playlist.playlistId, pl.playlist.name) },
                     )
                 }
             }
@@ -635,7 +528,7 @@ fun LocalLibraryScreen(
                                 testTag = "import_audio_button",
                             )
                         }
-                        LocalSortOrder.entries.forEach { order ->
+                        LocalSortOrder.entries.take(3).forEach { order ->
                             LibraryPillChip(
                                 label = order.label,
                                 selected = libraryState.sortOrder == order,
@@ -929,7 +822,6 @@ fun LocalLibraryScreen(
                         song = song,
                         resolvedArtworkUri = audioTrack.artworkUri,
                         isActive = isCurrent,
-                        isResolving = song.mediaId == resolvingMediaId,
                         isPlaying = isCurrent && isPlaying,
                         isLocalTrack = audioTrack.isLocal,
                         isDownloaded = downloadedMediaIds.contains(song.mediaId),
@@ -952,25 +844,6 @@ fun LocalLibraryScreen(
                 }
             }
         }
-    }
-    if (showAlphabetScroller && availableLetters.isNotEmpty()) {
-        AlphabetIndexScroller(
-            availableLetters = availableLetters,
-            onSelectLetter = { letter ->
-                val songIdx = visibleSongs.indexOfFirst { song ->
-                    val key = if (libraryState.sortOrder == LocalSortOrder.ARTIST_ASC) song.artist else song.title
-                    key.trim().firstOrNull()?.uppercaseChar() == letter
-                }
-                if (songIdx >= 0) {
-                    val headerOffset = (listState.layoutInfo.totalItemsCount - visibleSongs.size).coerceAtLeast(0)
-                    coroutineScope.launch {
-                        listState.scrollToItem((songIdx + headerOffset).coerceAtLeast(0))
-                    }
-                }
-            },
-            modifier = Modifier.padding(top = 80.dp, bottom = 128.dp, end = 4.dp),
-        )
-    }
     }
 }
 
@@ -1006,7 +879,6 @@ private fun PlaylistLibraryRow(
     subtitleOverride: String? = null,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
-    onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var menuExpanded by remember(item.playlist.playlistId) { mutableStateOf(false) }
@@ -1074,14 +946,6 @@ private fun PlaylistLibraryRow(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Rename Playlist") },
-                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onRename()
-                    },
-                )
-                DropdownMenuItem(
                     text = { Text("Delete Playlist") },
                     leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
                     onClick = {
@@ -1099,7 +963,6 @@ private fun BorderlessLibrarySongRow(
     song: SongEntity,
     resolvedArtworkUri: String?,
     isActive: Boolean,
-    isResolving: Boolean = false,
     isPlaying: Boolean,
     isLocalTrack: Boolean,
     isDownloaded: Boolean,
@@ -1133,7 +996,7 @@ private fun BorderlessLibrarySongRow(
                 modifier = Modifier.size(48.dp),
                 shape = RoundedCornerShape(6.dp),
             )
-            if (isActive || isResolving) {
+            if (isActive) {
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -1141,20 +1004,12 @@ private fun BorderlessLibrarySongRow(
                         .background(Color.Black.copy(alpha = 0.55f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (isResolving) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
         }

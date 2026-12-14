@@ -25,7 +25,6 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 
 data class ListeningStatsSnapshot(
     val totalPlays: Int = 0,
@@ -209,16 +208,14 @@ class CubicLibraryRepository(
 
         /**
          * Computes (currentStreakDays, longestStreakDays) from sorted distinct `yyyy-MM-dd` day keys.
-         * Uses UTC noon epoch-day math so local timezone offsets and DST transitions never shift day boundaries.
          */
         fun computeStreaks(distinctDaysDesc: List<String>): Pair<Int, Int> {
             if (distinctDaysDesc.isEmpty()) return 0 to 0
-            val utc = TimeZone.getTimeZone("UTC")
-            val fmt = dayFormatter().apply { timeZone = utc }
+            val fmt = dayFormatter()
             val epochDays = distinctDaysDesc.mapNotNull { key ->
                 runCatching {
                     val date = fmt.parse(key) ?: return@runCatching null
-                    val cal = Calendar.getInstance(utc).apply {
+                    val cal = Calendar.getInstance().apply {
                         time = date
                         set(Calendar.HOUR_OF_DAY, 12)
                         set(Calendar.MINUTE, 0)
@@ -243,12 +240,8 @@ class CubicLibraryRepository(
                 }
             }
 
-            // Current streak counts backward starting from today or yesterday (in local calendar date)
-            val localToday = Calendar.getInstance()
-            val todayEpochDay = Calendar.getInstance(utc).apply {
-                set(Calendar.YEAR, localToday.get(Calendar.YEAR))
-                set(Calendar.MONTH, localToday.get(Calendar.MONTH))
-                set(Calendar.DAY_OF_MONTH, localToday.get(Calendar.DAY_OF_MONTH))
+            // Current streak counts backward starting from today or yesterday
+            val todayEpochDay = Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 12)
                 set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0)

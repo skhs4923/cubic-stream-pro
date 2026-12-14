@@ -7,10 +7,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import androidx.annotation.OptIn
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
@@ -307,7 +305,7 @@ class PlayerServiceModern : MediaLibraryService() {
                 }
             },
             onActivePlayerSwapped = { newPlayer ->
-                mediaLibrarySession?.player = wrapForSession(newPlayer)
+                mediaLibrarySession?.player = newPlayer
             },
             onTrackStartedPlaying = { track ->
                 app?.let { cubicApp ->
@@ -346,7 +344,7 @@ class PlayerServiceModern : MediaLibraryService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        mediaLibrarySession = MediaLibrarySession.Builder(this, wrapForSession(engine.currentPlayer), librarySessionCallback)
+        mediaLibrarySession = MediaLibrarySession.Builder(this, engine.currentPlayer, librarySessionCallback)
             .setId("cubic_music_modern_session")
             .setSessionActivity(sessionActivityIntent)
             .build()
@@ -401,74 +399,6 @@ class PlayerServiceModern : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
         return mediaLibrarySession
-    }
-
-    private fun wrapForSession(player: Player): Player {
-        return object : ForwardingPlayer(player) {
-            override fun play() {
-                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-                    YouTubeIFrameFallbackBridge.play()
-                } else {
-                    super.play()
-                }
-            }
-
-            override fun pause() {
-                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-                    YouTubeIFrameFallbackBridge.pause()
-                } else {
-                    super.pause()
-                }
-            }
-
-            override fun setPlayWhenReady(playWhenReady: Boolean) {
-                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-                    if (playWhenReady) YouTubeIFrameFallbackBridge.play() else YouTubeIFrameFallbackBridge.pause()
-                } else {
-                    super.setPlayWhenReady(playWhenReady)
-                }
-            }
-
-            override fun seekTo(positionMs: Long) {
-                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-                    YouTubeIFrameFallbackBridge.seekTo(positionMs)
-                } else {
-                    super.seekTo(positionMs)
-                }
-            }
-
-            override fun seekToNext() {
-                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-                    YouTubeIFrameFallbackBridge.skipToNext()
-                } else {
-                    super.seekToNext()
-                }
-            }
-
-            override fun seekToNextMediaItem() {
-                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-                    YouTubeIFrameFallbackBridge.skipToNext()
-                } else {
-                    super.seekToNextMediaItem()
-                }
-            }
-
-            override fun seekToPrevious() {
-                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-                    YouTubeIFrameFallbackBridge.skipToPrevious()
-                } else {
-                    super.seekToPrevious()
-                }
-            }
-
-            override fun seekToPreviousMediaItem() {
-                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-                    YouTubeIFrameFallbackBridge.skipToPrevious()
-                } else {
-                    super.seekToPreviousMediaItem()
-                }
-            }
-        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

@@ -6,9 +6,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -26,12 +23,9 @@ import java.util.concurrent.TimeUnit
  * Operates exclusively when the user provides a valid Discord token & enables Discord RPC in Settings.
  */
 class DiscordRpcClient(
-    applicationId: String = DEFAULT_APP_ID,
+    private val applicationId: String = DEFAULT_APP_ID,
     okHttpClient: OkHttpClient? = null,
 ) {
-    @Volatile
-    private var configuredApplicationId: String = applicationId.trim().ifBlank { DEFAULT_APP_ID }
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient: OkHttpClient = okHttpClient ?: OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -51,47 +45,16 @@ class DiscordRpcClient(
     private var latestPayload: DiscordActivityPayload? = null
 
     private var heartbeatJob: Job? = null
-    private var reconnectJob: Job? = null
-
-    @Volatile
-    private var isReady: Boolean = false
-
-    @Volatile
-    private var manualDisconnect: Boolean = false
-
-    @Volatile
-    private var reconnectAttempt: Int = 0
-
-    private val _connectionState = MutableStateFlow(false)
-    val connectionState: StateFlow<Boolean> = _connectionState.asStateFlow()
-
-    @Volatile
-    var onStateChanged: ((Boolean) -> Unit)? = null
 
     val isConnected: Boolean
-        get() = webSocket != null && isReady
+        get() = webSocket != null
 
-    fun setApplicationId(appId: String) {
-        val clean = appId.trim()
-        if (clean.isNotEmpty()) {
-            configuredApplicationId = clean
-        }
-    }
-
-    fun connect(userToken: String, appId: String? = null) {
+    fun connect(userToken: String) {
         val cleanToken = userToken.trim()
         if (cleanToken.isEmpty()) return
-        appId?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            configuredApplicationId = it
-        }
         disconnect()
-        manualDisconnect = false
-        reconnectAttempt = 0
         currentToken = cleanToken
-        openSocket()
-    }
 
-    private fun openSocket() {
         val request = Request.Builder()
             .url(GATEWAY_URL)
             .build()
@@ -99,44 +62,22 @@ class DiscordRpcClient(
         webSocket = httpClient.newWebSocket(
             request,
             object : WebSocketListener() {
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    handleGatewayEvent(webSocket, text)
+                override fun onMessage(ws: WebSocket, text: String) {
+                    handleGatewayEvent(ws, text)
                 }
 
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                     Timber.w(t, "Discord RPC gateway connection failed")
                     heartbeatJob?.cancel()
-                    isReady = false
-                    this@DiscordRpcClient.webSocket = null
-                    updateConnectionState(false)
-                    scheduleReconnect()
+                    webSocket = null
                 }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                     heartbeatJob?.cancel()
-                    isReady = false
-                    this@DiscordRpcClient.webSocket = null
-                    updateConnectionState(false)
-                    if (code != 1000) {
-                        scheduleReconnect()
-                    }
+                    webSocket = null
                 }
             },
         )
-    }
-
-    private fun scheduleReconnect() {
-        val token = currentToken
-        if (manualDisconnect || token.isNullOrBlank()) return
-        reconnectJob?.cancel()
-        val attempt = (++reconnectAttempt).coerceAtMost(5)
-        val backoffMs = (2_000L shl (attempt - 1)).coerceAtMost(32_000L)
-        reconnectJob = scope.launch {
-            delay(backoffMs)
-            if (!manualDisconnect && currentToken == token && webSocket == null) {
-                openSocket()
-            }
-        }
     }
 
     fun updateActivity(payload: DiscordActivityPayload) {
@@ -164,23 +105,11 @@ class DiscordRpcClient(
     }
 
     fun disconnect() {
-        manualDisconnect = true
-        reconnectJob?.cancel()
-        reconnectJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
-        isReady = false
         runCatching { webSocket?.close(1000, "Cubic Music RPC disconnected") }
         webSocket = null
         currentToken = null
-        updateConnectionState(false)
-    }
-
-    private fun updateConnectionState(connected: Boolean) {
-        if (_connectionState.value != connected) {
-            _connectionState.value = connected
-            onStateChanged?.invoke(connected)
-        }
     }
 
     private fun handleGatewayEvent(ws: WebSocket, raw: String) {
@@ -190,14 +119,10 @@ class DiscordRpcClient(
             lastSequence = json.optInt("s")
         }
         if (op == 10) {
-            // HELLO -> start heartbeat and send IDENTIFY; wait for READY before sending presence
+            // HELLO -> start heartbeat and send IDENTIFY
             val intervalMs = json.optJSONObject("d")?.optLong("heartbeat_interval", 41_250L) ?: 41_250L
             startHeartbeat(ws, intervalMs)
             currentToken?.let { sendIdentify(ws, it) }
-        } else if (op == 0 && json.optString("t") == "READY") {
-            isReady = true
-            reconnectAttempt = 0
-            updateConnectionState(true)
             latestPayload?.let { sendPresenceUpdate(ws, it) }
         }
     }
@@ -245,7 +170,7 @@ class DiscordRpcClient(
         val activity = JSONObject().apply {
             put("name", "Cubic Music")
             put("type", 2) // Listening
-            put("application_id", configuredApplicationId.ifBlank { DEFAULT_APP_ID })
+            put("application_id", applicationId.ifBlank { DEFAULT_APP_ID })
             put("details", payload.title)
             put("state", payload.artist)
             put(

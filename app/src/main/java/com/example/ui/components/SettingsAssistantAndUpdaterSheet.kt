@@ -1,9 +1,5 @@
 package com.example.ui.components
 
-import android.appwidget.AppWidgetManager
-import android.content.ComponentName
-import android.os.Build
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -61,7 +57,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,7 +69,6 @@ import com.example.ui.theme.CubicThemePaletteMode
 import com.example.ui.theme.PlayerSurfaceStyle
 import com.example.ui.theme.ThemeSettings
 import com.example.ui.theme.VisualizerStyle
-import com.example.widget.CubicMusicWidgetProvider
 
 private data class SettingsAssistantEntry(
     val id: String,
@@ -122,7 +116,6 @@ fun SettingsAssistantOverlay(
     ) {
         BackHandler(enabled = visible) { onDismiss() }
 
-        val context = LocalContext.current
         var query by remember { mutableStateOf("") }
 
         val presets = remember(dspSettings, storageSettings, themeSettings) {
@@ -297,49 +290,17 @@ fun SettingsAssistantOverlay(
                     subtitle = "Active via MediaLibraryService — exposes Favorites, Playlists, Downloads, Recent & Search",
                     keywords = "auto car android auto driving voice browse",
                     icon = Icons.Rounded.DirectionsCar,
-                    actionLabel = "Check",
-                    onApply = {
-                        val launchIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.projection.gearhead")
-                        if (launchIntent != null) {
-                            runCatching { context.startActivity(launchIntent) }
-                        } else {
-                            Toast.makeText(
-                                context,
-                                "Connect to an Android Auto car display to browse Cubic Music",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
+                    actionLabel = "Ready",
+                    onApply = { onDismiss() },
                 ),
                 SettingsAssistantEntry(
                     id = "widget",
                     title = "Homescreen Playback Widget",
-                    subtitle = "Pin Cubic Music's live artwork & transport widget to your Android home screen",
+                    subtitle = "Add Cubic Music from your Android launcher's Widgets drawer for live artwork & controls",
                     keywords = "widget homescreen launcher controls remoteviews",
                     icon = Icons.Rounded.Widgets,
-                    actionLabel = "Pin Widget",
-                    onApply = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            val manager = AppWidgetManager.getInstance(context)
-                            val provider = ComponentName(context, CubicMusicWidgetProvider::class.java)
-                            if (manager.isRequestPinAppWidgetSupported) {
-                                manager.requestPinAppWidget(provider, null, null)
-                                onDismiss()
-                            } else {
-                                Toast.makeText(
-                                    context,
-                                    "Add Cubic Music from your launcher's Widgets drawer",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        } else {
-                            Toast.makeText(
-                                context,
-                                "Add Cubic Music from your launcher's Widgets drawer",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
+                    actionLabel = "Got It",
+                    onApply = { onDismiss() },
                 ),
                 SettingsAssistantEntry(
                     id = "backup",
@@ -432,13 +393,6 @@ fun SettingsAssistantOverlay(
                     onValueChange = { query = it },
                     placeholder = { Text(stringResource(R.string.settings_assistant_search_hint)) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_clear_search))
-                            }
-                        }
-                    } else null,
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier

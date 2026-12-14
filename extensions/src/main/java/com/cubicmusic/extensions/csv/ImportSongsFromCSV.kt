@@ -24,7 +24,6 @@ data class CsvImportProgress(
     val currentTrackTitle: String,
     val isCompleted: Boolean,
     val matchedTracks: List<InnertubeTrack> = emptyList(),
-    val fallbackMatchedCount: Int = 0,
 ) {
     val progressFraction: Float
         get() = if (totalRows <= 0) 1f else (processedRows.toFloat() / totalRows.toFloat()).coerceIn(0f, 1f)
@@ -42,30 +41,24 @@ class ImportSongsFromCSV(
         defaultPlaylistName: String = "Imported CSV Playlist",
     ): Pair<CsvFormatType, List<CsvImportRow>> {
         val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8))
-        reader.mark(8192)
-        val firstLine = reader.readLine()?.trimEnd('\r', '\n').orEmpty()
-        if (firstLine.isBlank()) {
-            return CsvFormatType.CUBIC_NATIVE to emptyList()
-        }
-        val delimiter = CSVLocaleManager.detectDelimiter(firstLine)
-        reader.reset()
+        val nonEmptyLines = reader.lineSequence()
+            .map { it.trimEnd('\r', '\n') }
+            .filter { it.isNotBlank() }
+            .toList()
 
-        val records = CSVLocaleManager.parseCsvRecords(reader, delimiter)
-        if (records.isEmpty()) {
+        if (nonEmptyLines.isEmpty()) {
             return CsvFormatType.CUBIC_NATIVE to emptyList()
         }
 
-        val rawHeaders = records.first()
+        val headerLine = nonEmptyLines.first()
+        val delimiter = CSVLocaleManager.detectDelimiter(headerLine)
+        val rawHeaders = CSVLocaleManager.splitCsvRow(headerLine, delimiter)
         val columnMap = CSVLocaleManager.mapHeaders(rawHeaders)
         val format = CSVLocaleManager.detectFormat(rawHeaders, columnMap)
-        val durationHeader = columnMap[CanonicalCsvColumn.DURATION]?.let { rawHeaders.getOrNull(it) }
-        val isMsColumn = durationHeader?.let {
-            CSVLocaleManager.normalizeHeaderName(it).contains("ms")
-        }
 
         val rows = mutableListOf<CsvImportRow>()
-        for (i in 1 until records.size) {
-            val cols = records[i]
+        for (i in 1 until nonEmptyLines.size) {
+            val cols = CSVLocaleManager.splitCsvRow(nonEmptyLines[i], delimiter)
             val title = columnMap[CanonicalCsvColumn.TITLE]?.let { cols.getOrNull(it) }.orEmpty().trim()
             if (title.isEmpty()) continue
 
@@ -77,7 +70,6 @@ class ImportSongsFromCSV(
                 ?.takeIf { it.isNotBlank() } ?: defaultPlaylistName
             val durationMs = CSVLocaleManager.parseDurationToMs(
                 columnMap[CanonicalCsvColumn.DURATION]?.let { cols.getOrNull(it) },
-                isMillisecondsColumn = isMsColumn,
             )
             val thumb = columnMap[CanonicalCsvColumn.THUMBNAIL_URL]?.let { cols.getOrNull(it) }?.takeIf { it.isNotBlank() }
 
@@ -127,7 +119,6 @@ class ImportSongsFromCSV(
 
         val matched = mutableListOf<InnertubeTrack>()
         var failed = 0
-        var fallbackMatched = 0
 
         rows.forEachIndexed { index, row ->
             emit(
@@ -140,20 +131,17 @@ class ImportSongsFromCSV(
                     failedCount = failed,
                     currentTrackTitle = "${row.title} — ${row.artists}",
                     isCompleted = false,
-                    fallbackMatchedCount = fallbackMatched,
                 ),
             )
 
-            val matchOutcome = matchSingleRow(row)
-            if (matchOutcome != null) {
-                matched += matchOutcome.first
-                if (matchOutcome.second) fallbackMatched++
+            val resolvedTrack = matchSingleRow(row)
+            if (resolvedTrack != null) {
+                matched += resolvedTrack
             } else {
                 failed++
             }
         }
 
-        val summarySuffix = if (fallbackMatched > 0) " ($fallbackMatched via fallback)" else ""
         emit(
             CsvImportProgress(
                 playlistName = playlistName,
@@ -162,15 +150,14 @@ class ImportSongsFromCSV(
                 processedRows = rows.size,
                 matchedCount = matched.size,
                 failedCount = failed,
-                currentTrackTitle = "Import complete (${matched.size}/${rows.size} matched$summarySuffix)",
+                currentTrackTitle = "Import complete (${matched.size}/${rows.size} matched)",
                 isCompleted = true,
                 matchedTracks = matched.distinctBy { it.mediaId },
-                fallbackMatchedCount = fallbackMatched,
             ),
         )
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun matchSingleRow(row: CsvImportRow): Pair<InnertubeTrack, Boolean>? {
+    private suspend fun matchSingleRow(row: CsvImportRow): InnertubeTrack? {
         // 1. Direct valid 11-char YouTube mediaId from native Cubic CSV
         val directId = row.mediaId?.trim()
         if (directId != null && directId.length == 11 && directId.matches(Regex("^[A-Za-z0-9_-]{11}$"))) {
@@ -181,21 +168,18 @@ class ImportSongsFromCSV(
                 album = row.album,
                 durationMs = row.durationMs ?: 0L,
                 thumbnailUrl = row.thumbnailUrl,
-            ) to false
+            )
         }
 
-        // 2. Match via Innertube search first (InnertubeHttpClient falls back to Audius if YTM returns empty)
+        // 2. Match via Innertube search first (InnertubeHttpClient automatically falls back to Omada)
         val searchQuery = "${row.title} ${row.artists}".trim()
         return try {
             val result = innertubeClient.search(searchQuery, SearchFilter.SONGS)
-            val best = result.tracks.firstOrNull() ?: return null
-            if (result.resolvedViaFallback) {
-                Timber.i("CSV row '%s' matched via fallback catalog", searchQuery)
-            }
-            best.copy(
+            val best = result.tracks.firstOrNull()
+            best?.copy(
                 album = best.album ?: row.album,
                 thumbnailUrl = best.thumbnailUrl ?: row.thumbnailUrl,
-            ) to result.resolvedViaFallback
+            )
         } catch (t: Throwable) {
             Timber.w(t, "CSV row match failed for %s", searchQuery)
             null

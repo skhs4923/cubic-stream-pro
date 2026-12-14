@@ -25,10 +25,6 @@ import com.example.system.GitHubReleaseChecker
 import com.example.system.ReleaseCheckState
 import com.example.ui.theme.ThemeSettings
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -86,25 +82,13 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     private val _releaseCheckState = MutableStateFlow(ReleaseCheckState())
     val releaseCheckState: StateFlow<ReleaseCheckState> = _releaseCheckState.asStateFlow()
 
-    private val _resolvingMediaId = MutableStateFlow<String?>(null)
-    val resolvingMediaId: StateFlow<String?> = _resolvingMediaId.asStateFlow()
-
     private var playListJob: Job? = null
-    private data class YtSleepTimerState(
-        val remainingMs: Long? = null,
-        val endOfTrack: Boolean = false,
-    )
-    private val _ytSleepTimerState = MutableStateFlow(YtSleepTimerState())
-    private var ytSleepTimerJob: Job? = null
-    private var ytSleepTimerTargetEndMs: Long = 0L
-    private var ytSleepTimerTrackId: String? = null
 
     val playbackState: StateFlow<PlaybackUiState> = combine(
         PlaybackServiceBridge.playbackState,
         YouTubeIFrameFallbackBridge.state,
         repository.allSongsFlow,
-        _ytSleepTimerState,
-    ) { exoState, ytState, songs, ytSleep ->
+    ) { exoState, ytState, songs ->
         val baseState = if (ytState.isActive && ytState.track != null) {
             exoState.copy(
                 currentTrack = ytState.track,
@@ -116,8 +100,6 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                 durationMs = ytState.durationMs,
                 shuffleEnabled = ytState.shuffleEnabled,
                 repeatMode = ytState.repeatMode,
-                sleepTimerRemainingMs = ytSleep.remainingMs,
-                sleepTimerEndOfTrack = ytSleep.endOfTrack,
                 activeDeckLabel = "YT Music",
                 error = ytState.errorMessage?.let { msg ->
                     PlaybackErrorState(
@@ -186,13 +168,9 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
         if (dlIds.isEmpty()) {
             emptyList()
         } else {
-            coroutineScope {
-                allPlaylists.map { pl ->
-                    async {
-                        val songsInPl = repository.observeSongsInPlaylist(pl.playlist.playlistId).first()
-                        if (songsInPl.any { it.mediaId in dlIds }) pl else null
-                    }
-                }.awaitAll().filterNotNull()
+            allPlaylists.filter { pl ->
+                val songsInPl = repository.observeSongsInPlaylist(pl.playlist.playlistId).first()
+                songsInPl.any { it.mediaId in dlIds }
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
@@ -266,33 +244,6 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             repository.allSongsFlow.collect { songs ->
                 PlaybackServiceBridge.cachedLocalTracks = songs.map(SongEntity::toAudioTrack)
-            }
-        }
-        viewModelScope.launch {
-            YouTubeIFrameFallbackBridge.state.collect { ytState ->
-                if (!ytState.isActive) {
-                    if (ytSleepTimerJob != null || _ytSleepTimerState.value != YtSleepTimerState()) {
-                        ytSleepTimerJob?.cancel()
-                        ytSleepTimerJob = null
-                        ytSleepTimerTargetEndMs = 0L
-                        ytSleepTimerTrackId = null
-                        _ytSleepTimerState.value = YtSleepTimerState()
-                    }
-                    return@collect
-                }
-                val sleep = _ytSleepTimerState.value
-                if (sleep.endOfTrack) {
-                    val trackChanged = ytSleepTimerTrackId != null && ytState.track?.mediaId != ytSleepTimerTrackId
-                    val trackEnded = ytState.durationMs > 0L &&
-                        !ytState.isPlaying &&
-                        !ytState.isBuffering &&
-                        ytState.positionMs >= (ytState.durationMs - 1_000L).coerceAtLeast(0L)
-                    if (trackChanged || trackEnded) {
-                        YouTubeIFrameFallbackBridge.pause()
-                        ytSleepTimerTrackId = null
-                        _ytSleepTimerState.value = YtSleepTimerState()
-                    }
-                }
             }
         }
     }
@@ -379,11 +330,9 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
         repository.observeSongsInPlaylist(playlistId)
 
     fun renamePlaylist(playlistId: Long, newName: String) {
-        val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            repository.renamePlaylist(playlistId, trimmed)
-            _libraryState.update { it.copy(statusBanner = "Renamed playlist to \"$trimmed\"") }
+            repository.renamePlaylist(playlistId, newName)
+            _libraryState.update { it.copy(statusBanner = "Renamed playlist to \"$newName\"") }
         }
     }
 
@@ -495,62 +444,55 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
 
         playListJob?.cancel()
         playListJob = viewModelScope.launch {
-            _resolvingMediaId.value = target.mediaId
-            try {
-                val offlineUri = downloadAndCacheManager.resolveVerifiedDownloadUri(target.mediaId)
-                val isLocal = offlineUri != null ||
-                    target.uri.startsWith("content://") ||
-                    target.uri.startsWith("file://") ||
-                    target.uri.startsWith("/")
+            val offlineUri = downloadAndCacheManager.resolveVerifiedDownloadUri(target.mediaId)
+            val isLocal = offlineUri != null ||
+                target.uri.startsWith("content://") ||
+                target.uri.startsWith("file://") ||
+                target.uri.startsWith("/")
 
-                if (isLocal) {
-                    val updated = if (offlineUri != null) {
-                        tracks.mapIndexed { idx, t -> if (idx == safeIndex) t.copy(uri = offlineUri) else t }
-                    } else {
-                        tracks
-                    }
-                    YouTubeIFrameFallbackBridge.stopAndDeactivate()
-                    PlaybackServiceBridge.dispatch(app) { engine ->
-                        engine.playTracks(updated, safeIndex)
-                    }
-                    return@launch
+            if (isLocal) {
+                val updated = if (offlineUri != null) {
+                    tracks.mapIndexed { idx, t -> if (idx == safeIndex) t.copy(uri = offlineUri) else t }
+                } else {
+                    tracks
                 }
-
-                // Online track stored in Library/Playlist: re-resolve fresh original audio stream cleanly
-                val stub = com.cubicmusic.innertube.InnertubeTrack(
-                    mediaId = target.mediaId,
-                    title = target.title,
-                    artists = listOf(target.artist),
-                    album = target.album,
-                    durationMs = target.durationMs,
-                    thumbnailUrl = target.artworkUri,
-                )
-                val resolved = app.innertubeRepository.resolvePlayableAudioTrack(stub, target.source)
-                resolved.fold(
-                    onSuccess = { playable ->
-                        val updatedList = tracks.mapIndexed { idx, t -> if (idx == safeIndex) playable else t }
-                        if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(playable.uri)) {
-                            val videoId = YouTubeIFrameFallbackBridge.extractVideoId(playable.uri)
-                            PlaybackServiceBridge.dispatch(app) { engine -> engine.stopAndClearQueue() }
-                            YouTubeIFrameFallbackBridge.playQueue(updatedList, safeIndex, videoId)
-                        } else {
-                            YouTubeIFrameFallbackBridge.stopAndDeactivate()
-                            PlaybackServiceBridge.dispatch(app) { engine ->
-                                engine.playTracks(updatedList, safeIndex)
-                            }
-                        }
-                    },
-                    onFailure = { err ->
-                        _libraryState.update {
-                            it.copy(statusBanner = err.message ?: "Unable to stream \"${target.title}\"")
-                        }
-                    },
-                )
-            } finally {
-                if (_resolvingMediaId.value == target.mediaId) {
-                    _resolvingMediaId.value = null
+                YouTubeIFrameFallbackBridge.stopAndDeactivate()
+                PlaybackServiceBridge.dispatch(app) { engine ->
+                    engine.playTracks(updated, safeIndex)
                 }
+                return@launch
             }
+
+            // Online track stored in Library/Playlist: re-resolve fresh original audio stream cleanly
+            val stub = com.cubicmusic.innertube.InnertubeTrack(
+                mediaId = target.mediaId,
+                title = target.title,
+                artists = listOf(target.artist),
+                album = target.album,
+                durationMs = target.durationMs,
+                thumbnailUrl = target.artworkUri,
+            )
+            val resolved = app.innertubeRepository.resolvePlayableAudioTrack(stub, target.source)
+            resolved.fold(
+                onSuccess = { playable ->
+                    val updatedList = tracks.mapIndexed { idx, t -> if (idx == safeIndex) playable else t }
+                    if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(playable.uri)) {
+                        val videoId = YouTubeIFrameFallbackBridge.extractVideoId(playable.uri)
+                        PlaybackServiceBridge.dispatch(app) { engine -> engine.stopAndClearQueue() }
+                        YouTubeIFrameFallbackBridge.playQueue(updatedList, safeIndex, videoId)
+                    } else {
+                        YouTubeIFrameFallbackBridge.stopAndDeactivate()
+                        PlaybackServiceBridge.dispatch(app) { engine ->
+                            engine.playTracks(updatedList, safeIndex)
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _libraryState.update {
+                        it.copy(statusBanner = err.message ?: "Unable to stream \"${target.title}\"")
+                    }
+                },
+            )
         }
     }
 
@@ -585,11 +527,6 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             PlaybackServiceBridge.dispatch(app) { engine -> engine.removeFromQueue(index) }
         }
-    }
-
-    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
-        if (YouTubeIFrameFallbackBridge.state.value.isActive) return
-        PlaybackServiceBridge.dispatch(app) { engine -> engine.moveQueueItem(fromIndex, toIndex) }
     }
 
     fun jumpToQueueIndex(index: Int) {
@@ -684,84 +621,20 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setSleepTimer(minutes: Int) {
-        ytSleepTimerJob?.cancel()
-        ytSleepTimerJob = null
-        ytSleepTimerTrackId = null
-        if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-            PlaybackServiceBridge.dispatch(app) { it.cancelSleepTimer() }
-            if (minutes <= 0) {
-                ytSleepTimerTargetEndMs = 0L
-                _ytSleepTimerState.value = YtSleepTimerState()
-            } else {
-                ytSleepTimerTargetEndMs = System.currentTimeMillis() + minutes * 60_000L
-                _ytSleepTimerState.value = YtSleepTimerState(
-                    remainingMs = (ytSleepTimerTargetEndMs - System.currentTimeMillis()).coerceAtLeast(0L),
-                    endOfTrack = false,
-                )
-                startYtSleepTimerTicker()
-            }
-        } else {
-            ytSleepTimerTargetEndMs = 0L
-            _ytSleepTimerState.value = YtSleepTimerState()
-            PlaybackServiceBridge.dispatch(app) { engine ->
-                if (minutes <= 0) engine.cancelSleepTimer() else engine.startSleepTimer(minutes)
-            }
+        PlaybackServiceBridge.dispatch(app) { engine ->
+            if (minutes <= 0) engine.cancelSleepTimer() else engine.startSleepTimer(minutes)
         }
     }
 
     fun setSleepTimerEndOfTrack() {
-        ytSleepTimerJob?.cancel()
-        ytSleepTimerJob = null
-        ytSleepTimerTargetEndMs = 0L
-        if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-            PlaybackServiceBridge.dispatch(app) { it.cancelSleepTimer() }
-            ytSleepTimerTrackId = YouTubeIFrameFallbackBridge.state.value.track?.mediaId
-            _ytSleepTimerState.value = YtSleepTimerState(remainingMs = null, endOfTrack = true)
-        } else {
-            ytSleepTimerTrackId = null
-            _ytSleepTimerState.value = YtSleepTimerState()
-            PlaybackServiceBridge.dispatch(app) { engine ->
-                engine.startSleepTimerEndOfTrack()
-            }
+        PlaybackServiceBridge.dispatch(app) { engine ->
+            engine.startSleepTimerEndOfTrack()
         }
     }
 
     fun extendSleepTimer(addMinutes: Int = 5) {
-        if (YouTubeIFrameFallbackBridge.state.value.isActive) {
-            val remaining = _ytSleepTimerState.value.remainingMs
-            if (remaining == null || ytSleepTimerTargetEndMs <= System.currentTimeMillis()) {
-                setSleepTimer(addMinutes)
-                return
-            }
-            ytSleepTimerTargetEndMs += addMinutes * 60_000L
-            _ytSleepTimerState.value = YtSleepTimerState(
-                remainingMs = (ytSleepTimerTargetEndMs - System.currentTimeMillis()).coerceAtLeast(0L),
-                endOfTrack = false,
-            )
-            if (ytSleepTimerJob?.isActive != true) {
-                startYtSleepTimerTicker()
-            }
-        } else {
-            PlaybackServiceBridge.dispatch(app) { engine ->
-                engine.extendSleepTimer(addMinutes)
-            }
-        }
-    }
-
-    private fun startYtSleepTimerTicker() {
-        ytSleepTimerJob?.cancel()
-        ytSleepTimerJob = viewModelScope.launch {
-            while (true) {
-                val remaining = ytSleepTimerTargetEndMs - System.currentTimeMillis()
-                if (remaining <= 0L) {
-                    YouTubeIFrameFallbackBridge.pause()
-                    ytSleepTimerTargetEndMs = 0L
-                    _ytSleepTimerState.value = YtSleepTimerState()
-                    break
-                }
-                _ytSleepTimerState.value = YtSleepTimerState(remainingMs = remaining, endOfTrack = false)
-                delay(500L)
-            }
+        PlaybackServiceBridge.dispatch(app) { engine ->
+            engine.extendSleepTimer(addMinutes)
         }
     }
 

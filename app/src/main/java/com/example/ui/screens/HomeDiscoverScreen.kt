@@ -26,8 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
@@ -75,9 +73,7 @@ import com.example.ui.DiscoverUiState
 import com.example.ui.OnlineCollectionUiState
 import com.example.ui.components.DownloadDropdownMenuItem
 import com.example.ui.components.TrackArtwork
-import com.example.ui.components.WelcomeMessageCard
 import com.example.ui.components.resolveTrackDownloadState
-import com.example.ui.theme.ThemeSettings
 
 private enum class HomeFilterChip(val label: String) {
     ALL("All"),
@@ -126,13 +122,6 @@ fun HomeDiscoverScreen(
     onCloseCollection: () -> Unit,
     onOpenLocalPlaylist: (Long, String) -> Unit,
     onOpenSearchTab: () -> Unit,
-    onOpenDownloadedLibrary: () -> Unit = {},
-    dailyStreak: Int = 0,
-    themeSettings: ThemeSettings = ThemeSettings(),
-    hasActiveTrack: Boolean = false,
-    onOpenThemeDialog: () -> Unit = {},
-    onQuickResume: () -> Unit = {},
-    onOpenRewind: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val collection = uiState.browsingCollection
@@ -165,7 +154,6 @@ fun HomeDiscoverScreen(
 
     val context = LocalContext.current
     var selectedChip by rememberSaveable { mutableStateOf(HomeFilterChip.ALL) }
-    var welcomeDismissed by rememberSaveable { mutableStateOf(false) }
 
     val downloadedSongs = remember(allSongs, downloadedMediaIds) {
         allSongs.filter { downloadedMediaIds.contains(it.mediaId) }
@@ -372,89 +360,6 @@ fun HomeDiscoverScreen(
                         }
                     }
                 }
-                IconButton(
-                    onClick = onRefreshFeed,
-                    modifier = Modifier.size(36.dp).testTag("home_refresh_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = stringResource(R.string.action_refresh_quick_picks),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
-
-        // 1b. Dismissible WelcomeMessageCard + Direct Cubic Rewind Entry
-        if (!welcomeDismissed) {
-            item(key = "home_welcome_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        WelcomeMessageCard(
-                            dailyStreak = dailyStreak,
-                            totalTracks = allSongs.size,
-                            themeSettings = themeSettings,
-                            hasActiveTrack = hasActiveTrack,
-                            onOpenThemeDialog = onOpenThemeDialog,
-                            onQuickResume = onQuickResume,
-                        )
-                        IconButton(
-                            onClick = { welcomeDismissed = true },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(28.dp)
-                                .testTag("home_welcome_dismiss_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Dismiss greeting",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = onOpenRewind)
-                            .testTag("home_rewind_entry_card"),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = stringResource(R.string.rewind_title),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "View recap",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -538,24 +443,6 @@ fun HomeDiscoverScreen(
                             if (pair.size == 1) {
                                 Spacer(Modifier.weight(1f))
                             }
-                        }
-                    }
-                    if (selectedChip == HomeFilterChip.DOWNLOADED && downloadedSongs.size > 8) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .padding(top = 4.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onOpenDownloadedLibrary)
-                                .testTag("home_see_all_downloaded_button"),
-                        ) {
-                            Text(
-                                text = "See all ${downloadedSongs.size} downloaded songs",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
                         }
                     }
                 }

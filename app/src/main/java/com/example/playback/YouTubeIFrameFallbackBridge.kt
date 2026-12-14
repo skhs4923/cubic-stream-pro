@@ -116,13 +116,6 @@ object YouTubeIFrameFallbackBridge {
     @Volatile
     var onExternalTrackRequested: ((List<AudioTrack>, Int) -> Unit)? = null
 
-    /**
-     * Hook wired by [DualPlayerCrossfadeController] to check & consume `sleepTimerEndOfTrack`
-     * when a YouTube IFrame / Direct Watch track finishes.
-     */
-    @Volatile
-    var onCheckSleepTimerEndOfTrack: (() -> Boolean)? = null
-
     fun isYouTubeIFrameUri(uri: String): Boolean = uri.startsWith(SCHEME_PREFIX)
 
     fun isNonYouTubeTrack(track: AudioTrack): Boolean {
@@ -172,13 +165,15 @@ object YouTubeIFrameFallbackBridge {
         }
 
         recoveryJob?.cancel()
-        synchronized(triedEmbedIdsForCurrentTrack) {
-            triedEmbedIdsForCurrentTrack.clear()
-            triedEmbedIdsForCurrentTrack.add(vid)
-        }
+        triedEmbedIdsForCurrentTrack.clear()
+        triedEmbedIdsForCurrentTrack.add(vid)
 
         val prev = _state.value
-        val mode = YouTubePlaybackMode.IFRAME_EMBED
+        val mode = if (preferDirectWatchMode) {
+            YouTubePlaybackMode.DIRECT_WATCH
+        } else {
+            YouTubePlaybackMode.IFRAME_EMBED
+        }
         Timber.i(
             "Starting YouTube original audio (%s) for videoId=%s (%s) [index %d/%d]",
             mode,
@@ -440,9 +435,13 @@ object YouTubeIFrameFallbackBridge {
         val isEmbedRestriction = errorCode in setOf(101, 150, 152, 153)
         val hasAttachedWebView = webViewRef?.get() != null
         val shouldEscalateToDirectWatch = current.playbackMode == YouTubePlaybackMode.IFRAME_EMBED &&
+            activeVid != null &&
             (errorCode in setOf(152, 153) || (isEmbedRestriction && hasAttachedWebView))
 
         if (shouldEscalateToDirectWatch && activeVid != null) {
+            if (errorCode == 152 || errorCode == 153) {
+                preferDirectWatchMode = true
+            }
             switchToDirectWatchMode(activeVid, reason = "embed error $errorCode")
             return
         }
@@ -450,21 +449,16 @@ object YouTubeIFrameFallbackBridge {
         // Tier C: If Direct Watch or video-not-found fails, search for an official alternate videoId
         val isRecoverable = errorCode in setOf(100, 101, 150, 152, 153, 5)
         val resolver = onEmbedRestrictedResolver
-        val triedSnapshot = synchronized(triedEmbedIdsForCurrentTrack) {
-            triedEmbedIdsForCurrentTrack.toSet()
-        }
-        if (isRecoverable && activeTrack != null && resolver != null && triedSnapshot.size < 3) {
+        if (isRecoverable && activeTrack != null && resolver != null && triedEmbedIdsForCurrentTrack.size < 3) {
             _state.update { it.copy(isBuffering = true, errorMessage = null) }
             recoveryJob?.cancel()
             recoveryJob = scope.launch {
                 val altId = runCatching {
-                    resolver.invoke(activeTrack, triedSnapshot)
-                }.getOrNull()?.let(::sanitizeId)?.takeIf { it.isNotBlank() && it !in triedSnapshot }
+                    resolver.invoke(activeTrack, triedEmbedIdsForCurrentTrack.toSet())
+                }.getOrNull()?.let(::sanitizeId)?.takeIf { it.isNotBlank() && it !in triedEmbedIdsForCurrentTrack }
 
                 if (altId != null) {
-                    synchronized(triedEmbedIdsForCurrentTrack) {
-                        triedEmbedIdsForCurrentTrack.add(altId)
-                    }
+                    triedEmbedIdsForCurrentTrack.add(altId)
                     Timber.i("Auto-recovered error %d -> switching to official videoId=%s for '%s'", errorCode, altId, activeTrack.title)
                     _state.update { it.copy(videoId = altId, isBuffering = true, errorMessage = null) }
                     if (_state.value.playbackMode == YouTubePlaybackMode.DIRECT_WATCH) {
@@ -515,10 +509,6 @@ object YouTubeIFrameFallbackBridge {
     private fun handleTrackEnded() {
         val current = _state.value
         if (!current.isActive) return
-        if (onCheckSleepTimerEndOfTrack?.invoke() == true) {
-            _state.update { it.copy(isPlaying = false, isBuffering = false) }
-            return
-        }
         if (current.repeatMode == RepeatModeState.ONE) {
             seekTo(0L)
             play()
@@ -698,7 +688,7 @@ object YouTubeIFrameFallbackBridge {
             (function() {
               // Auto-accept YouTube cookie consent wall if redirected there
               if (location.hostname && location.hostname.indexOf('consent.') !== -1) {
-                var consentBtn = document.querySelector('form[action*="consent"] button[type="submit"], button[aria-label*="Accept"]');
+                var consentBtn = document.querySelector('form button[type="submit"], button[aria-label*="Accept"], button[jsname]');
                 if (consentBtn) { consentBtn.click(); }
                 return;
               }
@@ -795,18 +785,9 @@ object YouTubeIFrameFallbackBridge {
               };
 
               if (window.__cubicWatchTimer) clearInterval(window.__cubicWatchTimer);
-              var missingVideoTicks = 0;
               window.__cubicWatchTimer = setInterval(function() {
                 var v = getVideo();
-                if (!v) {
-                  missingVideoTicks++;
-                  if (missingVideoTicks >= 34) {
-                    clearInterval(window.__cubicWatchTimer);
-                    CubicBridge.onError(5);
-                  }
-                  return;
-                }
-                missingVideoTicks = 0;
+                if (!v) return;
                 bindVideo(v);
 
                 if (isAdPlaying()) {

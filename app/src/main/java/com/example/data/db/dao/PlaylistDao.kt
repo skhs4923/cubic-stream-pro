@@ -54,37 +54,15 @@ interface PlaylistDao {
     @Update
     suspend fun updatePlaylists(playlists: List<PlaylistEntity>)
 
-    @Query("SELECT * FROM playlists WHERE browseId = :browseId LIMIT 1")
-    suspend fun getPlaylistByBrowseId(browseId: String): PlaylistEntity?
-
     /**
      * Inserts a playlist or updates it in place without `OnConflictStrategy.REPLACE`
      * so `ON DELETE CASCADE` on `playlist_song_map` is never triggered.
-     * Matches existing synced playlists by [PlaylistEntity.browseId] so re-syncing never
-     * creates duplicates or returns `0L`.
      */
     @Transaction
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long {
-        val browseId = playlist.browseId?.takeIf { it.isNotBlank() }
-        if (browseId != null) {
-            val existing = getPlaylistByBrowseId(browseId)
-            if (existing != null) {
-                updatePlaylist(
-                    existing.copy(
-                        name = playlist.name,
-                        description = playlist.description ?: existing.description,
-                        artworkPath = playlist.artworkPath ?: existing.artworkPath,
-                        updatedAtMs = System.currentTimeMillis(),
-                    ),
-                )
-                return existing.playlistId
-            }
-        }
         val rowId = insertPlaylistIgnore(playlist)
         if (rowId != -1L) return rowId
-        if (playlist.playlistId > 0L) {
-            updatePlaylist(playlist)
-        }
+        updatePlaylist(playlist)
         return playlist.playlistId
     }
 
