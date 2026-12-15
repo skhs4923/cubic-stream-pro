@@ -32,7 +32,7 @@ class CloudSyncSchemaTest {
     @Test
     fun firebaseBootstrapTargetsExactWebProjectAndNamedDatabase() {
         assertEquals("tranquil-site-6k4jk", CloudFirebaseBootstrap.PROJECT_ID)
-        assertEquals("1:180554954946:web:6eaa09b56bd15560cf235b", CloudFirebaseBootstrap.APPLICATION_ID)
+        assertEquals("1:180554954946:android:306b71880d964942cf235b", CloudFirebaseBootstrap.APPLICATION_ID)
         assertEquals("180554954946", CloudFirebaseBootstrap.GCM_SENDER_ID)
         assertEquals("tranquil-site-6k4jk.firebasestorage.app", CloudFirebaseBootstrap.STORAGE_BUCKET)
         assertEquals(

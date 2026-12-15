@@ -32,6 +32,7 @@ import com.example.system.ReleaseCheckState
 import com.example.ui.components.BulkLikeProgress
 import com.example.ui.theme.ThemeSettings
 import com.example.widget.CubicMusicWidgetProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -95,7 +96,9 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     val cloudSyncState: StateFlow<CloudSyncState> = cloudSync.state
 
     fun signInWithGoogle(activityContext: Context) {
-        cloudSync.signInWithGoogle(activityContext)
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            cloudSync.signInWithGoogle(activityContext)
+        }
     }
 
     fun signOutCloud(activityContext: Context) {

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
@@ -50,6 +51,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -487,10 +489,13 @@ private fun CubicMusicRoot(
         extensionsViewModel.clearLyricsStatusMessage()
     }
 
-    LaunchedEffect(cloudSyncState.errorMessage) {
+    var signInDiagnosticDialogMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(cloudSyncState.errorMessage, cloudSyncState.lastErrorTimestampMs) {
         val message = cloudSyncState.errorMessage ?: return@LaunchedEffect
-        if (profileDialogVisible) {
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        if (!profileDialogVisible) {
+            signInDiagnosticDialogMessage = message
         }
         snackbarHostState.showSnackbar(
             message = message,
@@ -1431,6 +1436,33 @@ private fun CubicMusicRoot(
                     }
                 },
                 onOpenSettingsTab = { handleTabClick(CubicTab.SETTINGS) },
+            )
+        }
+
+        signInDiagnosticDialogMessage?.let { errMsg ->
+            AlertDialog(
+                onDismissRequest = { signInDiagnosticDialogMessage = null },
+                title = { Text("Google Sign-In Diagnostic") },
+                text = { Text(errMsg) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            signInDiagnosticDialogMessage = null
+                            viewModel.signInWithGoogle(context)
+                        },
+                        modifier = Modifier.testTag("sign_in_diagnostic_retry_button"),
+                    ) {
+                        Text("Retry Sign-In")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { signInDiagnosticDialogMessage = null },
+                        modifier = Modifier.testTag("sign_in_diagnostic_dismiss_button"),
+                    ) {
+                        Text(stringResource(R.string.action_close))
+                    }
+                },
             )
         }
 

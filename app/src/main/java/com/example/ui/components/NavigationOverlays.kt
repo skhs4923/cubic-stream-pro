@@ -765,11 +765,18 @@ fun ProfileSignInDialog(
                                         tint = Color(0xFFFCA5A5),
                                         modifier = Modifier.size(18.dp),
                                     )
-                                    Text(
-                                        text = cloudSyncState.errorMessage,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFFFECACA),
-                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Sign-In Diagnostic",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = Color(0xFFFCA5A5),
+                                        )
+                                        Text(
+                                            text = cloudSyncState.errorMessage,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFFFECACA),
+                                        )
+                                    }
                                 }
                             }
                         } else if (!cloudSyncState.statusMessage.isNullOrBlank()) {

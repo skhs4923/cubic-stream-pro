@@ -55,6 +55,7 @@ data class CloudSyncState(
     val lastSyncedAtMs: Long? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
+    val lastErrorTimestampMs: Long? = null,
     val syncedPlaylistsCount: Int = 0,
     val syncedLikedCount: Int = 0,
     val syncedFoldersCount: Int = 0,
@@ -153,12 +154,22 @@ class CloudSyncRepository(
         } else {
             detachListeners()
             clearSessionCaches()
-            _state.update {
-                CloudSyncState(
-                    status = CloudSyncStatus.SIGNED_OUT,
-                    isConfigured = handles != null,
-                    statusMessage = "Signed out of Cloud Sync",
-                )
+            _state.update { current ->
+                // Never wipe active sign-in flow or diagnostic error messages on initial/null auth callback
+                if (current.status == CloudSyncStatus.SIGNING_IN) {
+                    current
+                } else if (current.uid != null) {
+                    CloudSyncState(
+                        status = CloudSyncStatus.SIGNED_OUT,
+                        isConfigured = handles != null,
+                        statusMessage = "Signed out of Cloud Sync",
+                    )
+                } else {
+                    current.copy(
+                        status = if (handles != null) CloudSyncStatus.SIGNED_OUT else CloudSyncStatus.NOT_CONFIGURED,
+                        isConfigured = handles != null,
+                    )
+                }
             }
         }
     }
@@ -172,19 +183,20 @@ class CloudSyncRepository(
         }
     }
 
-    fun signInWithGoogle(activityContext: Context) {
+    suspend fun signInWithGoogle(activityContext: Context) {
         val h = handles ?: CloudFirebaseBootstrap.initialize(activityContext)?.also { initialized ->
             handles = initialized
             initialized.auth.addAuthStateListener(authStateListener)
         }
         if (h == null) {
             val detail = CloudFirebaseBootstrap.lastInitFailureReason
-                ?: "Cloud Sync needs FIREBASE_API_KEY in AI Studio Secrets (or google-services.json) for project ${CloudFirebaseBootstrap.PROJECT_ID}."
+                ?: "Cloud Sync needs FIREBASE_API_KEY in AI Studio Secrets (or R.string.firebase_web_api_key / google-services.json) for project ${CloudFirebaseBootstrap.PROJECT_ID}."
             _state.update {
                 it.copy(
                     status = CloudSyncStatus.NOT_CONFIGURED,
                     isConfigured = false,
                     errorMessage = detail,
+                    lastErrorTimestampMs = System.currentTimeMillis(),
                     statusMessage = null,
                 )
             }
@@ -198,8 +210,8 @@ class CloudSyncRepository(
                 errorMessage = null,
             )
         }
-        scope.launch {
-            when (val result = CloudAuthManager.signInInteractiveWithGoogle(activityContext, h.auth)) {
+        withContext(Dispatchers.Main.immediate) {
+            when (val result = CloudAuthManager.signInInteractiveWithGoogle(activityContext, h.firebaseApp)) {
                 is CloudAuthResult.Success -> {
                     onUserAuthenticated(result.user)
                 }
@@ -211,8 +223,9 @@ class CloudSyncRepository(
                         } else {
                             it.copy(
                                 status = CloudSyncStatus.SIGNED_OUT,
-                                statusMessage = "Google Sign-In cancelled",
-                                errorMessage = null,
+                                statusMessage = null,
+                                errorMessage = result.diagnosticMessage,
+                                lastErrorTimestampMs = System.currentTimeMillis(),
                             )
                         }
                     }
@@ -222,6 +235,7 @@ class CloudSyncRepository(
                         it.copy(
                             status = if (h.auth.currentUser != null) CloudSyncStatus.ERROR else CloudSyncStatus.SIGNED_OUT,
                             errorMessage = result.message,
+                            lastErrorTimestampMs = System.currentTimeMillis(),
                             statusMessage = null,
                         )
                     }

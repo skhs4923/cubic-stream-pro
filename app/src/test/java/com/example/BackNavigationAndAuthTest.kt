@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Activity
 import android.content.ContextWrapper
+import androidx.activity.ComponentActivity
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialCustomException
 import androidx.credentials.exceptions.NoCredentialException
@@ -223,11 +224,22 @@ class BackNavigationAndAuthTest {
     }
 
     @Test
-    fun findActivityUnwrapsNestedContextWrappers() {
-        val activity = Robolectric.buildActivity(Activity::class.java).create().get()
-        val wrapped = ContextWrapper(ContextWrapper(activity))
-        assertSame(activity, wrapped.findActivity())
-        assertNull(activity.applicationContext.findActivity())
+    fun firebaseBootstrapUsesRegisteredAndroidApplicationId() {
+        assertEquals(
+            "1:180554954946:android:306b71880d964942cf235b",
+            CloudFirebaseBootstrap.APPLICATION_ID,
+        )
+    }
+
+    @Test
+    fun findActivityUnwrapsNestedContextWrappersToComponentActivityOnly() {
+        val componentActivity = Robolectric.buildActivity(ComponentActivity::class.java).create().get()
+        val wrappedComponent = ContextWrapper(ContextWrapper(componentActivity))
+        assertSame(componentActivity, wrappedComponent.findActivity())
+        assertNull(componentActivity.applicationContext.findActivity())
+
+        val plainActivity = Robolectric.buildActivity(Activity::class.java).create().get()
+        assertNull(plainActivity.findActivity())
     }
 
     // ── Credential Manager Two-Step Fallback & Error Handling Tests ──────────
@@ -295,7 +307,7 @@ class BackNavigationAndAuthTest {
     }
 
     @Test
-    fun userCancellationStopsImmediatelyWithoutRunningFallback() = runBlocking {
+    fun userCancellationReturnsExactExceptionDiagnosticWithoutRunningFallback() = runBlocking {
         var fallbackCalled = false
         val outcome = CloudAuthManager.executeGoogleIdTokenFlow(
             packageName = "com.aistudio.cubicmusic.v7k2mp",
@@ -308,7 +320,37 @@ class BackNavigationAndAuthTest {
             logError = { _, _ -> },
         )
         assertTrue(outcome is GoogleIdTokenFlowOutcome.Cancelled)
+        val cancelled = outcome as GoogleIdTokenFlowOutcome.Cancelled
+        assertTrue(cancelled.diagnosticMessage.contains("GetCredentialCancellationException"))
+        assertTrue(cancelled.diagnosticMessage.contains("User cancelled"))
         assertFalse(fallbackCalled)
+    }
+
+    @Test
+    fun recoverablePlayServicesCancellationFallsBackToSignInWithGoogleOption() = runBlocking {
+        var fallbackCalled = false
+        val outcome = CloudAuthManager.executeGoogleIdTokenFlow(
+            packageName = "com.aistudio.cubicmusic.v7k2mp",
+            primaryAttempt = {
+                throw GetCredentialCancellationException(
+                    "[28436] Caller has been temporarily blocked due to too many canceled sign-in prompts",
+                )
+            },
+            fallbackAttempt = {
+                fallbackCalled = true
+                "id_token_after_cooldown_fallback"
+            },
+            logWarning = { _, _ -> },
+            logError = { _, _ -> },
+        )
+        assertTrue(fallbackCalled)
+        assertEquals(
+            GoogleIdTokenFlowOutcome.TokenAcquired(
+                idToken = "id_token_after_cooldown_fallback",
+                usedFallback = true,
+            ),
+            outcome,
+        )
     }
 
     @Test

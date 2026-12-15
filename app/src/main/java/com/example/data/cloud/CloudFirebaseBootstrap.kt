@@ -1,9 +1,9 @@
 package com.example.data.cloud
 
-import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.util.Log
+import androidx.activity.ComponentActivity
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.Credential
 import androidx.credentials.CredentialManager
@@ -26,6 +26,7 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -35,7 +36,7 @@ import timber.log.Timber
 
 /**
  * Holds the initialized FirebaseApp, FirebaseAuth, and named Cloud Firestore handles targeting
- * Music Stream Pro Web's Firebase project (`tranquil-site-6k4jk`) and Enterprise named database
+ * Music Stream Pro's Firebase project (`tranquil-site-6k4jk`) and Enterprise named database
  * (`ai-studio-b8a27c2d-a579-46aa-bc75-ce34b88703a9`).
  */
 data class CloudFirebaseHandles(
@@ -56,7 +57,8 @@ enum class FirestoreOperationType(val value: String) {
 object CloudFirebaseBootstrap {
     const val NAMED_APP_ID = "music-stream-pro-web-sync"
     const val PROJECT_ID = "tranquil-site-6k4jk"
-    const val APPLICATION_ID = "1:180554954946:web:6eaa09b56bd15560cf235b"
+    // Registered Android App ID for com.aistudio.cubicmusic.v7k2mp in tranquil-site-6k4jk
+    const val APPLICATION_ID = "1:180554954946:android:306b71880d964942cf235b"
     const val GCM_SENDER_ID = "180554954946"
     const val STORAGE_BUCKET = "tranquil-site-6k4jk.firebasestorage.app"
     const val FIRESTORE_DATABASE_ID = "ai-studio-b8a27c2d-a579-46aa-bc75-ce34b88703a9"
@@ -91,34 +93,38 @@ object CloudFirebaseBootstrap {
         return null
     }
 
+    private fun readStringResourceOrNull(context: Context, resName: String): String? =
+        runCatching {
+            val resId = context.resources.getIdentifier(resName, "string", context.packageName)
+            if (resId != 0) context.getString(resId) else null
+        }.getOrNull()
+
     fun resolveConfiguredApiKey(context: Context): String? {
         val fromSecretsPlugin = BuildConfig.FIREBASE_API_KEY
         val fromProcessEnv = BuildConfig.FIREBASE_API_KEY_ENV
-        val fromGoogleServicesRes = runCatching {
-            val resId = context.resources.getIdentifier("google_api_key", "string", context.packageName)
-            if (resId != 0) context.getString(resId) else null
-        }.getOrNull()
-        return selectValidApiKey(fromSecretsPlugin, fromProcessEnv, fromGoogleServicesRes)
+        val fromFirebaseWebApiKeyRes = readStringResourceOrNull(context, "firebase_web_api_key")
+        val fromGoogleServicesRes = readStringResourceOrNull(context, "google_api_key")
+        return selectValidApiKey(
+            fromSecretsPlugin,
+            fromProcessEnv,
+            fromFirebaseWebApiKeyRes,
+            fromGoogleServicesRes,
+        )
     }
 
     fun resolveServerClientId(context: Context): String {
-        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-        if (resId != 0) {
-            val fromRes = runCatching { context.getString(resId).trim() }.getOrNull().orEmpty()
-            if (fromRes.isNotEmpty()) {
-                return fromRes
-            }
+        val fromRes = readStringResourceOrNull(context, "default_web_client_id")?.trim().orEmpty()
+        if (fromRes.isNotEmpty()) {
+            return fromRes
         }
         return WEB_SERVER_CLIENT_ID
     }
 
     /**
-     * Initializes or reuses the named [FirebaseApp] targeting `tranquil-site-6k4jk` and binds
-     * [FirebaseFirestore.getInstance] exclusively to the named database
+     * Initializes or reuses the named [FirebaseApp] targeting `tranquil-site-6k4jk` with the
+     * registered Android `applicationId` (`1:180554954946:android:306b71880d964942cf235b`) and
+     * binds [FirebaseFirestore.getInstance] exclusively to the named database
      * `ai-studio-b8a27c2d-a579-46aa-bc75-ce34b88703a9` (never the `(default)` database).
-     *
-     * Never passes an empty/placeholder API key into `FirebaseOptions.Builder()`. Returns `null`
-     * cleanly with [lastInitFailureReason] populated when `FIREBASE_API_KEY` is missing.
      */
     fun initialize(context: Context): CloudFirebaseHandles? {
         cachedHandles?.let { return it }
@@ -126,13 +132,17 @@ object CloudFirebaseBootstrap {
         val appContext = context.applicationContext
         val existingApps = runCatching { FirebaseApp.getApps(appContext) }.getOrDefault(emptyList())
 
-        // 1. Prefer an already-initialized named app that has a valid non-empty API key
+        // 1. Prefer an already-initialized named app that matches the Android app ID and valid API key
         val existingNamed = existingApps.firstOrNull { app ->
-            app.name == NAMED_APP_ID && selectValidApiKey(app.options.apiKey) != null
+            app.name == NAMED_APP_ID &&
+                app.options.applicationId == APPLICATION_ID &&
+                selectValidApiKey(app.options.apiKey) != null
         }
         // 2. Or a default app from google-services.json that already targets tranquil-site-6k4jk
         val existingMatchingDefault = existingApps.firstOrNull { app ->
-            app.options.projectId == PROJECT_ID && selectValidApiKey(app.options.apiKey) != null
+            app.options.projectId == PROJECT_ID &&
+                app.options.applicationId == APPLICATION_ID &&
+                selectValidApiKey(app.options.apiKey) != null
         }
 
         val firebaseApp: FirebaseApp = existingNamed
@@ -141,7 +151,7 @@ object CloudFirebaseBootstrap {
                 val apiKey = resolveConfiguredApiKey(appContext)
                 if (apiKey.isNullOrBlank()) {
                     val reason =
-                        "Firebase API key missing: set FIREBASE_API_KEY in AI Studio Secrets (or add app/google-services.json) for project $PROJECT_ID and rebuild."
+                        "Firebase API key missing: set FIREBASE_API_KEY in AI Studio Secrets (or R.string.firebase_web_api_key / app/google-services.json) for project $PROJECT_ID and rebuild."
                     lastInitFailureReason = reason
                     Log.w("CloudSync", reason)
                     Timber.w("CloudSync: %s", reason)
@@ -226,7 +236,7 @@ object CloudFirebaseBootstrap {
 
 sealed interface CloudAuthResult {
     data class Success(val user: FirebaseUser) : CloudAuthResult
-    data object Cancelled : CloudAuthResult
+    data class Cancelled(val diagnosticMessage: String) : CloudAuthResult
     data class Error(val message: String) : CloudAuthResult
 }
 
@@ -235,7 +245,8 @@ sealed interface CloudAuthResult {
  */
 sealed interface GoogleIdTokenFlowOutcome {
     data class TokenAcquired(val idToken: String, val usedFallback: Boolean) : GoogleIdTokenFlowOutcome
-    data class Cancelled(val diagnosticMessage: String?) : GoogleIdTokenFlowOutcome
+    data class Cancelled(val diagnosticMessage: String, val fallbackAttempted: Boolean = false) :
+        GoogleIdTokenFlowOutcome
     data class Failed(val errorMessage: String, val exceptionType: String, val fallbackAttempted: Boolean) :
         GoogleIdTokenFlowOutcome
 }
@@ -244,20 +255,24 @@ sealed interface GoogleIdTokenFlowOutcome {
  * Jetpack Credential Manager Google Sign-In + FirebaseAuth credential exchange.
  *
  * Interactive flow:
- * 1. Unwraps the host `Activity` via recursive `Context?.findActivity()` and passes that `Activity`
- *    context (never `Application` context) to `CredentialManager.create(activity)` and
- *    `credentialManager.getCredential(activity, request)`.
+ * 1. Unwraps the host `ComponentActivity` via recursive `Context?.findActivity()` and passes that
+ *    `ComponentActivity` (never `Application` or a `ContextWrapper`) to
+ *    `CredentialManager.create(activity).getCredential(activity, request)` on `Dispatchers.Main`.
  * 2. Primary request: `GetGoogleIdOption` with `setFilterByAuthorizedAccounts(false)` and
  *    `setAutoSelectEnabled(false)` (one option per request).
- * 3. Fallback request: on any non-cancellation `GetCredentialException` (including
- *    `NoCredentialException`), falls back to `GetSignInWithGoogleOption.Builder(webClientId).build()`.
- * 4. Always logs and returns a clear user-facing diagnostic error containing the exact exception
- *    type / error code / message on failure rather than failing silently.
+ * 3. Fallback request: if `GetGoogleIdOption` fails or throws a `GetCredentialException`
+ *    (including `NoCredentialException`, `GetCredentialCustomException`, or a GMS error/cooldown
+ *    wrapped in `GetCredentialCancellationException`), automatically falls back to
+ *    `GetSignInWithGoogleOption.Builder(webClientId).build()`.
+ * 4. Exchanges the returned `GoogleIdTokenCredential.idToken` with
+ *    `FirebaseAuth.getInstance(firebaseApp).signInWithCredential(...).await()` on `Dispatchers.Main`.
+ * 5. Never swallows errors or cancellations silently — always returns the exact exception class
+ *    and message so any rejection is immediately visible in the UI.
  */
 object CloudAuthManager {
 
-    tailrec fun Context?.findActivity(): Activity? = when (this) {
-        is Activity -> this
+    tailrec fun Context?.findActivity(): ComponentActivity? = when (this) {
+        is ComponentActivity -> this
         is ContextWrapper -> baseContext.findActivity()
         else -> null
     }
@@ -281,9 +296,55 @@ object CloudAuthManager {
     }
 
     /**
+     * Play Services One-Tap (`GetGoogleIdOption`) frequently surfaces cooldowns (`28436`),
+     * `reauth failed`, `Developer error`, or `16: Cannot find a matching credential` inside a
+     * `GetCredentialCancellationException`. When any of those indicators appear, falling back to
+     * `GetSignInWithGoogleOption` bypasses One-Tap cooldowns and completes sign-in cleanly.
+     */
+    internal fun shouldFallbackOnCancellation(cancel: GetCredentialCancellationException): Boolean {
+        val msg = (cancel.errorMessage?.toString() ?: cancel.message).orEmpty()
+        if (msg.isBlank()) return false
+        val triggers = listOf(
+            "28436",
+            "28444",
+            "blocked",
+            "reauth",
+            "developer",
+            "error",
+            "failed",
+            "16:",
+            "10:",
+            "matching credential",
+            "cannot find",
+            "cannot",
+            "cooldown",
+            "rate",
+            "timeout",
+            "provider",
+        )
+        return triggers.any { msg.contains(it, ignoreCase = true) }
+    }
+
+    internal fun formatCancellationDiagnostic(
+        cancel: GetCredentialCancellationException,
+        primaryError: Throwable? = null,
+    ): String {
+        val raw = (cancel.errorMessage?.toString() ?: cancel.message).orEmpty().trim()
+        val detail = raw.ifBlank { "Google account prompt dismissed without returning a credential" }
+        val primarySuffix = primaryError?.let { err ->
+            val pMsg = (err as? GetCredentialException)?.errorMessage?.toString()
+                ?: err.localizedMessage
+                ?: err.message
+                ?: ""
+            " [after primary ${err.javaClass.simpleName}: ${pMsg.ifBlank { "failed" }}]"
+        }.orEmpty()
+        return "${cancel.javaClass.simpleName}: $detail$primarySuffix"
+    }
+
+    /**
      * Pure testable two-step Credential Manager token acquisition flow:
      * tries primary (`GetGoogleIdOption`, unfiltered, autoSelect=false) and falls back to
-     * `GetSignInWithGoogleOption` when a `GetCredentialException` occurs.
+     * `GetSignInWithGoogleOption` when `GetGoogleIdOption` fails or throws.
      */
     internal suspend fun executeGoogleIdTokenFlow(
         packageName: String,
@@ -295,17 +356,38 @@ object CloudAuthManager {
         return try {
             val token = primaryAttempt()
             if (token.isBlank()) {
-                GoogleIdTokenFlowOutcome.Failed(
-                    errorMessage = "Google Sign-In returned an empty ID token.",
-                    exceptionType = "EmptyIdToken",
-                    fallbackAttempted = false,
+                logWarning("Primary GetGoogleIdOption returned empty ID token; trying GetSignInWithGoogleOption", null)
+                runFallbackAttempt(
+                    packageName = packageName,
+                    primaryErr = IllegalStateException("Primary GetGoogleIdOption returned an empty ID token"),
+                    fallbackAttempt = fallbackAttempt,
+                    logWarning = logWarning,
+                    logError = logError,
                 )
             } else {
                 GoogleIdTokenFlowOutcome.TokenAcquired(idToken = token, usedFallback = false)
             }
         } catch (cancel: GetCredentialCancellationException) {
-            logWarning("Primary Google Sign-In cancelled or dismissed: ${cancel.message}", cancel)
-            GoogleIdTokenFlowOutcome.Cancelled(cancel.message)
+            if (shouldFallbackOnCancellation(cancel)) {
+                logWarning(
+                    "Primary GetGoogleIdOption aborted with recoverable cancellation (${cancel.javaClass.simpleName}: ${cancel.message}); falling back to GetSignInWithGoogleOption",
+                    cancel,
+                )
+                runFallbackAttempt(
+                    packageName = packageName,
+                    primaryErr = cancel,
+                    fallbackAttempt = fallbackAttempt,
+                    logWarning = logWarning,
+                    logError = logError,
+                )
+            } else {
+                val diag = formatCancellationDiagnostic(cancel)
+                logWarning("Primary Google Sign-In cancelled: $diag", cancel)
+                GoogleIdTokenFlowOutcome.Cancelled(
+                    diagnosticMessage = diag,
+                    fallbackAttempted = false,
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (primaryErr: GetCredentialException) {
@@ -313,44 +395,65 @@ object CloudAuthManager {
                 "Primary GetGoogleIdOption failed (${primaryErr.javaClass.simpleName}: ${primaryErr.message}); falling back to GetSignInWithGoogleOption",
                 primaryErr,
             )
-            try {
-                val fallbackToken = fallbackAttempt()
-                if (fallbackToken.isBlank()) {
-                    GoogleIdTokenFlowOutcome.Failed(
-                        errorMessage = "Google Sign-In fallback returned an empty ID token.",
-                        exceptionType = "EmptyIdToken",
-                        fallbackAttempted = true,
-                    )
-                } else {
-                    GoogleIdTokenFlowOutcome.TokenAcquired(idToken = fallbackToken, usedFallback = true)
-                }
-            } catch (cancel: GetCredentialCancellationException) {
-                logWarning("Fallback Google Sign-In cancelled or dismissed: ${cancel.message}", cancel)
-                GoogleIdTokenFlowOutcome.Cancelled(cancel.message)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (fallbackErr: Exception) {
-                logError("Fallback GetSignInWithGoogleOption failed: ${fallbackErr.message}", fallbackErr)
+            runFallbackAttempt(
+                packageName = packageName,
+                primaryErr = primaryErr,
+                fallbackAttempt = fallbackAttempt,
+                logWarning = logWarning,
+                logError = logError,
+            )
+        } catch (e: Exception) {
+            logError("Primary Google Sign-In failed unexpectedly (${e.javaClass.simpleName}): ${e.message}", e)
+            runFallbackAttempt(
+                packageName = packageName,
+                primaryErr = e,
+                fallbackAttempt = fallbackAttempt,
+                logWarning = logWarning,
+                logError = logError,
+            )
+        }
+    }
+
+    private suspend fun runFallbackAttempt(
+        packageName: String,
+        primaryErr: Throwable,
+        fallbackAttempt: suspend () -> String,
+        logWarning: (String, Throwable?) -> Unit,
+        logError: (String, Throwable?) -> Unit,
+    ): GoogleIdTokenFlowOutcome {
+        return try {
+            val fallbackToken = fallbackAttempt()
+            if (fallbackToken.isBlank()) {
                 GoogleIdTokenFlowOutcome.Failed(
-                    errorMessage = formatSignInErrorMessage(
-                        throwable = fallbackErr,
-                        packageName = packageName,
-                        primaryError = primaryErr,
-                    ),
-                    exceptionType = fallbackErr.javaClass.simpleName,
+                    errorMessage = "EmptyIdToken: Google Sign-In fallback returned an empty ID token (primary: ${primaryErr.javaClass.simpleName}: ${primaryErr.message}).",
+                    exceptionType = "EmptyIdToken",
                     fallbackAttempted = true,
                 )
+            } else {
+                GoogleIdTokenFlowOutcome.TokenAcquired(idToken = fallbackToken, usedFallback = true)
             }
-        } catch (e: Exception) {
-            logError("Google Sign-In failed unexpectedly: ${e.message}", e)
+        } catch (cancel: GetCredentialCancellationException) {
+            val diag = formatCancellationDiagnostic(cancel, primaryErr)
+            logWarning("Fallback GetSignInWithGoogleOption cancelled: $diag", cancel)
+            GoogleIdTokenFlowOutcome.Cancelled(
+                diagnosticMessage = diag,
+                fallbackAttempted = true,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (fallbackErr: Exception) {
+            logError(
+                "Fallback GetSignInWithGoogleOption failed (${fallbackErr.javaClass.simpleName}): ${fallbackErr.message}",
+                fallbackErr,
+            )
             GoogleIdTokenFlowOutcome.Failed(
                 errorMessage = formatSignInErrorMessage(
-                    throwable = e,
+                    throwable = fallbackErr,
                     packageName = packageName,
-                    primaryError = null,
+                    primaryError = primaryErr,
                 ),
-                exceptionType = e.javaClass.simpleName,
-                fallbackAttempted = false,
+                exceptionType = fallbackErr.javaClass.simpleName,
+                fallbackAttempted = true,
             )
         }
     }
@@ -361,8 +464,21 @@ object CloudAuthManager {
         primaryError: Throwable? = null,
     ): String {
         val typeName = throwable.javaClass.simpleName
-        val raw = throwable.localizedMessage ?: throwable.message ?: ""
-        val primaryRaw = primaryError?.localizedMessage ?: primaryError?.message ?: ""
+        val credErrMsg = (throwable as? GetCredentialException)?.errorMessage?.toString()
+        val raw = credErrMsg?.takeIf { it.isNotBlank() }
+            ?: throwable.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: throwable.message?.takeIf { it.isNotBlank() }
+            ?: ""
+        val primaryCredMsg = (primaryError as? GetCredentialException)?.errorMessage?.toString()
+        val primaryRaw = primaryCredMsg?.takeIf { it.isNotBlank() }
+            ?: primaryError?.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: primaryError?.message?.takeIf { it.isNotBlank() }
+            ?: ""
+        val primarySuffix = if (primaryError != null) {
+            " | Primary: ${primaryError.javaClass.simpleName}: ${primaryRaw.ifBlank { "failed" }}"
+        } else {
+            ""
+        }
         val combined = "$raw $primaryRaw"
 
         return when {
@@ -376,8 +492,8 @@ object CloudAuthManager {
                     else -> ""
                 }
                 buildString {
-                    append("Firebase Auth error [$code]: ")
-                    append(raw.ifBlank { typeName })
+                    append("$typeName [$code]: ")
+                    append(raw.ifBlank { "Authentication rejected" })
                     if (hint.isNotEmpty()) {
                         append(" — ")
                         append(hint)
@@ -387,17 +503,18 @@ object CloudAuthManager {
             combined.contains("DEVELOPER_ERROR", ignoreCase = true) ||
                 combined.contains("28444", ignoreCase = true) ||
                 combined.contains("status code: 10", ignoreCase = true) ||
+                combined.contains("reauth", ignoreCase = true) ||
                 combined.contains("sha", ignoreCase = true) ||
                 combined.contains("16:", ignoreCase = true) ->
-                "Google Sign-In config error ($typeName: ${raw.ifBlank { "DEVELOPER_ERROR" }}). Ensure Android app $packageName has its debug SHA-1 registered in Firebase project ${CloudFirebaseBootstrap.PROJECT_ID}."
+                "$typeName: ${raw.ifBlank { "DEVELOPER_ERROR" }}$primarySuffix — Verify Android app $packageName SHA-1 fingerprint and Web Client ID in Firebase project ${CloudFirebaseBootstrap.PROJECT_ID}."
             throwable is NoCredentialException ->
-                "No Google account available ($typeName: ${raw.ifBlank { "No credentials found" }}). Sign into a Google account in device Settings and ensure $packageName's SHA-1 is registered in Firebase project ${CloudFirebaseBootstrap.PROJECT_ID}."
+                "$typeName: ${raw.ifBlank { "No matching Google credentials found" }}$primarySuffix — Sign into a Google account in device Settings and verify $packageName SHA-1 in Firebase project ${CloudFirebaseBootstrap.PROJECT_ID}."
             combined.contains("network", ignoreCase = true) ->
-                "Network error during Google Sign-In ($typeName: ${raw.ifBlank { "Check connection" }})."
+                "Network error ($typeName): ${raw.ifBlank { "Check connection" }}$primarySuffix"
             raw.isNotBlank() ->
-                "Google Sign-In failed ($typeName): $raw"
+                "$typeName: $raw$primarySuffix"
             else ->
-                "Google Sign-In failed ($typeName). Check Google Play Services and Firebase Console configuration."
+                "$typeName: Google Sign-In failed without details$primarySuffix. Check Google Play Services and Firebase Console configuration."
         }
     }
 
@@ -405,30 +522,36 @@ object CloudAuthManager {
         if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
             return GoogleIdTokenCredential.createFrom(credential.data).idToken
         }
-        throw IllegalStateException("Unsupported credential type returned by Google Play Services: ${credential.type}")
+        throw IllegalStateException(
+            "Unsupported credential type returned by Google Play Services: ${credential.javaClass.simpleName} (${credential.type})",
+        )
     }
 
     suspend fun attemptSilentAutoSignIn(
         context: Context,
-        auth: FirebaseAuth,
+        firebaseApp: FirebaseApp,
     ): FirebaseUser? {
+        val auth = FirebaseAuth.getInstance(firebaseApp)
         auth.currentUser?.let { return it }
         val activity = context.findActivity() ?: return null
         val clientId = CloudFirebaseBootstrap.resolveServerClientId(activity)
-        val credentialManager = CredentialManager.create(activity)
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(true)
-            .setServerClientId(clientId)
-            .setAutoSelectEnabled(true)
-            .build()
         val request = GetCredentialRequest.Builder()
-            .addCredentialOption(googleIdOption)
+            .addCredentialOption(
+                GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(true)
+                    .setServerClientId(clientId)
+                    .setAutoSelectEnabled(true)
+                    .build(),
+            )
             .build()
         return try {
-            val cred = credentialManager.getCredential(activity, request).credential
-            val idToken = extractGoogleIdToken(cred)
-            val firebaseCred = GoogleAuthProvider.getCredential(idToken, null)
-            auth.signInWithCredential(firebaseCred).await().user
+            withContext(Dispatchers.Main.immediate) {
+                val credentialManager = CredentialManager.create(activity)
+                val cred = credentialManager.getCredential(activity, request).credential
+                val idToken = extractGoogleIdToken(cred)
+                val firebaseCred = GoogleAuthProvider.getCredential(idToken, null)
+                auth.signInWithCredential(firebaseCred).await().user
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -438,53 +561,71 @@ object CloudAuthManager {
 
     suspend fun signInInteractiveWithGoogle(
         context: Context,
-        auth: FirebaseAuth,
+        firebaseApp: FirebaseApp,
     ): CloudAuthResult {
-        val activity = context.findActivity()
+        val activity: ComponentActivity = context.findActivity()
             ?: return CloudAuthResult.Error(
-                "Unable to launch Google Sign-In: Activity context not found (received ${context.javaClass.simpleName}).",
+                "IllegalStateException: Unable to launch Google Sign-In — ComponentActivity context not found (received ${context.javaClass.simpleName}).",
             )
 
         val clientId = CloudFirebaseBootstrap.resolveServerClientId(activity)
-        val credentialManager = CredentialManager.create(activity)
+        val auth = FirebaseAuth.getInstance(firebaseApp)
 
-        val tokenOutcome = executeGoogleIdTokenFlow(
-            packageName = activity.packageName,
-            primaryAttempt = {
-                val primaryRequest = buildPrimaryGoogleIdRequest(clientId)
-                val response = credentialManager.getCredential(activity, primaryRequest)
-                extractGoogleIdToken(response.credential)
-            },
-            fallbackAttempt = {
-                val fallbackRequest = buildFallbackSignInButtonRequest(clientId)
-                val response = credentialManager.getCredential(activity, fallbackRequest)
-                extractGoogleIdToken(response.credential)
-            },
-        )
+        return withContext(Dispatchers.Main.immediate) {
+            val credentialManager = CredentialManager.create(activity)
+            val tokenOutcome = executeGoogleIdTokenFlow(
+                packageName = activity.packageName,
+                primaryAttempt = {
+                    val primaryRequest = buildPrimaryGoogleIdRequest(clientId)
+                    Log.i("Auth", "Requesting Google ID token via GetGoogleIdOption (activity=${activity.javaClass.simpleName})")
+                    val response = credentialManager.getCredential(activity, primaryRequest)
+                    extractGoogleIdToken(response.credential)
+                },
+                fallbackAttempt = {
+                    val fallbackRequest = buildFallbackSignInButtonRequest(clientId)
+                    Log.i("Auth", "Requesting Google ID token via GetSignInWithGoogleOption fallback (activity=${activity.javaClass.simpleName})")
+                    val response = credentialManager.getCredential(activity, fallbackRequest)
+                    extractGoogleIdToken(response.credential)
+                },
+            )
 
-        return when (tokenOutcome) {
-            is GoogleIdTokenFlowOutcome.Cancelled -> CloudAuthResult.Cancelled
-            is GoogleIdTokenFlowOutcome.Failed -> CloudAuthResult.Error(tokenOutcome.errorMessage)
-            is GoogleIdTokenFlowOutcome.TokenAcquired -> {
-                try {
-                    val firebaseCredential = GoogleAuthProvider.getCredential(tokenOutcome.idToken, null)
-                    val user = auth.signInWithCredential(firebaseCredential).await().user
-                    if (user != null) {
-                        CloudAuthResult.Success(user)
-                    } else {
-                        CloudAuthResult.Error("Google Sign-In succeeded, but FirebaseAuth returned a null user session.")
+            when (tokenOutcome) {
+                is GoogleIdTokenFlowOutcome.Cancelled -> {
+                    Log.w("Auth", "Google Sign-In cancelled: ${tokenOutcome.diagnosticMessage}")
+                    CloudAuthResult.Cancelled(tokenOutcome.diagnosticMessage)
+                }
+                is GoogleIdTokenFlowOutcome.Failed -> {
+                    Log.e("Auth", "Google Sign-In failed: ${tokenOutcome.errorMessage}")
+                    CloudAuthResult.Error(tokenOutcome.errorMessage)
+                }
+                is GoogleIdTokenFlowOutcome.TokenAcquired -> {
+                    try {
+                        Log.i(
+                            "Auth",
+                            "Google ID token acquired (usedFallback=${tokenOutcome.usedFallback}); signing into FirebaseAuth (app=${firebaseApp.name}, appId=${firebaseApp.options.applicationId})",
+                        )
+                        val firebaseCredential = GoogleAuthProvider.getCredential(tokenOutcome.idToken, null)
+                        val user = auth.signInWithCredential(firebaseCredential).await().user
+                        if (user != null) {
+                            Log.i("Auth", "FirebaseAuth sign-in succeeded for uid=${user.uid}")
+                            CloudAuthResult.Success(user)
+                        } else {
+                            CloudAuthResult.Error(
+                                "IllegalStateException: Google Sign-In returned an ID token, but FirebaseAuth returned a null user session.",
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e("Auth", "FirebaseAuth.signInWithCredential failed", e)
+                        Timber.e(e, "FirebaseAuth.signInWithCredential failed")
+                        CloudAuthResult.Error(
+                            formatSignInErrorMessage(
+                                throwable = e,
+                                packageName = activity.packageName,
+                            ),
+                        )
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e("Auth", "FirebaseAuth.signInWithCredential failed", e)
-                    Timber.e(e, "FirebaseAuth.signInWithCredential failed")
-                    CloudAuthResult.Error(
-                        formatSignInErrorMessage(
-                            throwable = e,
-                            packageName = activity.packageName,
-                        ),
-                    )
                 }
             }
         }
@@ -499,7 +640,8 @@ object CloudAuthManager {
             try {
                 // Detach all Firestore listeners BEFORE signing out to avoid PERMISSION_DENIED races
                 beforeAuthSignOut()
-                val credentialManager = CredentialManager.create(context.findActivity() ?: context)
+                val hostContext = context.findActivity() ?: context
+                val credentialManager = CredentialManager.create(hostContext)
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state on sign-out: ${e.message}")

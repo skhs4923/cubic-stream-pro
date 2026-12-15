@@ -21,13 +21,27 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+    val dotenvFile = rootProject.file(".env")
+    val dotenvFirebaseKey = if (dotenvFile.exists()) {
+      dotenvFile.readLines()
+        .asSequence()
+        .map { it.trim() }
+        .firstOrNull { it.startsWith("FIREBASE_API_KEY=") }
+        ?.substringAfter("FIREBASE_API_KEY=")
+        ?.trim()
+        ?.trim('"', '\'')
+        .orEmpty()
+    } else {
+      ""
+    }
     val envFirebaseApiKey = (
-      System.getenv("FIREBASE_API_KEY")
-        ?: (project.findProperty("FIREBASE_API_KEY") as? String)
-        ?: ""
+      System.getenv("FIREBASE_API_KEY")?.takeIf { it.isNotBlank() }
+        ?: (project.findProperty("FIREBASE_API_KEY") as? String)?.takeIf { it.isNotBlank() }
+        ?: dotenvFirebaseKey
       ).trim()
     val escapedEnvKey = envFirebaseApiKey.replace("\\", "\\\\").replace("\"", "\\\"")
     buildConfigField("String", "FIREBASE_API_KEY_ENV", "\"$escapedEnvKey\"")
+    resValue("string", "firebase_web_api_key", escapedEnvKey)
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -71,6 +85,7 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    resValues = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
