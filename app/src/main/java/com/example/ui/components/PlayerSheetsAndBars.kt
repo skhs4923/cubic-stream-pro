@@ -314,23 +314,27 @@ fun MiniPlayerBar(
                 val miniDownloadState = remember(track.mediaId, activeDownloads, downloadEntries) {
                     resolveTrackDownloadState(track.mediaId, activeDownloads, downloadEntries)
                 }
+                val isMiniDownloading = miniDownloadState is TrackDownloadVisualState.Downloading ||
+                    miniDownloadState is TrackDownloadVisualState.Queued ||
+                    miniDownloadState is TrackDownloadVisualState.Paused
+                val isMiniDownloaded = miniDownloadState is TrackDownloadVisualState.Downloaded
                 IconButton(
                     onClick = {
                         when {
-                            miniDownloadState.isDownloading -> onCancelDownload(track.mediaId)
-                            miniDownloadState.isDownloaded -> onRemoveDownload(track.mediaId)
+                            isMiniDownloading -> onCancelDownload(track.mediaId)
+                            isMiniDownloaded -> onRemoveDownload(track.mediaId)
                             else -> onDownloadTrack(track)
                         }
                     },
                     modifier = Modifier.testTag("mini_player_download_button"),
                 ) {
                     when {
-                        miniDownloadState.isDownloading -> CircularProgressIndicator(
+                        isMiniDownloading -> CircularProgressIndicator(
                             strokeWidth = 2.dp,
                             color = SpotifyGreen,
                             modifier = Modifier.size(18.dp),
                         )
-                        miniDownloadState.isDownloaded -> Icon(
+                        isMiniDownloaded -> Icon(
                             imageVector = Icons.Rounded.DownloadDone,
                             contentDescription = "Downloaded",
                             tint = SpotifyGreen,
@@ -941,23 +945,27 @@ fun NowPlayingOverlay(
                                     )
                                 }
                             }
+                            val isNowDownloading = trackDownloadState is TrackDownloadVisualState.Downloading ||
+                                trackDownloadState is TrackDownloadVisualState.Queued ||
+                                trackDownloadState is TrackDownloadVisualState.Paused
+                            val isNowDownloaded = trackDownloadState is TrackDownloadVisualState.Downloaded
                             IconButton(
                                 onClick = {
                                     when {
-                                        trackDownloadState.isDownloading -> onCancelDownload(track.mediaId)
-                                        trackDownloadState.isDownloaded -> onRemoveDownload(track.mediaId)
+                                        isNowDownloading -> onCancelDownload(track.mediaId)
+                                        isNowDownloaded -> onRemoveDownload(track.mediaId)
                                         else -> onDownloadTrack(track)
                                     }
                                 },
                                 modifier = Modifier.testTag("now_playing_download_button"),
                             ) {
                                 when {
-                                    trackDownloadState.isDownloading -> CircularProgressIndicator(
+                                    isNowDownloading -> CircularProgressIndicator(
                                         strokeWidth = 2.dp,
                                         color = SpotifyGreen,
                                         modifier = Modifier.size(22.dp),
                                     )
-                                    trackDownloadState.isDownloaded -> Icon(
+                                    isNowDownloaded -> Icon(
                                         imageVector = Icons.Rounded.DownloadDone,
                                         contentDescription = "Downloaded",
                                         tint = SpotifyGreen,
