@@ -396,6 +396,16 @@ class CloudSyncRepository(
                     .collection("playlists").document(cloudId)
                     .delete().await()
                 knownRemotePlaylistIds.remove(cloudId)
+                // Clean up any auto-sharded overflow docs (`${cloudId}__partN`)
+                val prefix = "${cloudId.take(115)}__part"
+                knownRemotePlaylistIds.filter { it.startsWith(prefix) }.forEach { shardId ->
+                    runCatching {
+                        h.firestore.collection("users").document(user.uid)
+                            .collection("playlists").document(shardId)
+                            .delete().await()
+                    }
+                    knownRemotePlaylistIds.remove(shardId)
+                }
                 markSyncedNow()
             } catch (e: CancellationException) {
                 throw e
@@ -939,67 +949,112 @@ class CloudSyncRepository(
                 playlistDao.updatePlaylist(playlist.copy(browseId = cloudBrowseId))
             }
         }
-        val songs = playlistDao.getSongsInPlaylistSnapshot(playlistId).map(SongEntity::toAudioTrack)
-        val hiddenIds = trackPrefs.hiddenPlaylistTracksFlow.first()[playlistId].orEmpty()
-        val folderId = trackPrefs.playlistFoldersFlow.first().playlistToFolderId[playlistId]
-        val path = "users/$uid/playlists/$cloudId"
-        try {
-            val docRef = h.firestore.collection("users").document(uid)
-                .collection("playlists").document(cloudId)
-            val includeCreatedAt = if (cloudId in knownRemotePlaylistIds) {
-                false
-            } else {
-                val exists = runCatching { docRef.get().await().exists() }.getOrDefault(false)
-                if (exists) knownRemotePlaylistIds.add(cloudId)
-                !exists
-            }
-            val payload = CloudSyncSchema.buildPlaylistPayload(
-                cloudPlaylistId = cloudId,
-                uid = uid,
-                name = playlist.name,
-                description = playlist.description,
-                coverUrl = playlist.artworkPath,
-                folderId = folderId,
-                excludeFromTaste = false,
-                tracks = songs,
-                hiddenTrackIds = hiddenIds,
-                includeCreatedAt = includeCreatedAt,
-            )
-            if (includeCreatedAt) {
-                docRef.set(payload).await()
-            } else {
-                // firestore.rules allow update only for exact affectedKeys() groups
-                docRef.update(
-                    mapOf(
-                        "name" to payload["name"],
-                        "description" to payload["description"],
-                        "coverUrl" to payload["coverUrl"],
-                        "coverGradient" to payload["coverGradient"],
-                        "folderId" to payload["folderId"],
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
-                docRef.update(
-                    mapOf(
-                        "tracks" to payload["tracks"],
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
-                docRef.update(
-                    mapOf(
-                        "hiddenTrackIds" to payload["hiddenTrackIds"],
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
-                docRef.update(
-                    mapOf(
-                        "excludeFromTaste" to payload["excludeFromTaste"],
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
-            }
-            knownRemotePlaylistIds.add(cloudId)
-            markSyncedNow()
+            val songs = playlistDao.getSongsInPlaylistSnapshot(playlistId).map(SongEntity::toAudioTrack)
+            val chunks = if (songs.isEmpty()) listOf(emptyList()) else songs.chunked(200)
+            val hiddenIds = trackPrefs.hiddenPlaylistTracksFlow.first()[playlistId].orEmpty()
+            val folderId = trackPrefs.playlistFoldersFlow.first().playlistToFolderId[playlistId]
+            val path = "users/$uid/playlists/$cloudId"
+            try {
+                val docRef = h.firestore.collection("users").document(uid)
+                    .collection("playlists").document(cloudId)
+                val includeCreatedAt = if (cloudId in knownRemotePlaylistIds) {
+                    false
+                } else {
+                    val exists = runCatching { docRef.get().await().exists() }.getOrDefault(false)
+                    if (exists) knownRemotePlaylistIds.add(cloudId)
+                    !exists
+                }
+                val payload = CloudSyncSchema.buildPlaylistPayload(
+                    cloudPlaylistId = cloudId,
+                    uid = uid,
+                    name = playlist.name,
+                    description = playlist.description,
+                    coverUrl = playlist.artworkPath,
+                    folderId = folderId,
+                    excludeFromTaste = false,
+                    tracks = chunks[0],
+                    hiddenTrackIds = hiddenIds,
+                    includeCreatedAt = includeCreatedAt,
+                )
+                if (includeCreatedAt) {
+                    docRef.set(payload).await()
+                } else {
+                    // firestore.rules allow update only for exact affectedKeys() groups
+                    docRef.update(
+                        mapOf(
+                            "name" to payload["name"],
+                            "description" to payload["description"],
+                            "coverUrl" to payload["coverUrl"],
+                            "coverGradient" to payload["coverGradient"],
+                            "folderId" to payload["folderId"],
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                    docRef.update(
+                        mapOf(
+                            "tracks" to payload["tracks"],
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                    docRef.update(
+                        mapOf(
+                            "hiddenTrackIds" to payload["hiddenTrackIds"],
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                    docRef.update(
+                        mapOf(
+                            "excludeFromTaste" to payload["excludeFromTaste"],
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+                knownRemotePlaylistIds.add(cloudId)
+
+                // Sync overflow chunks (>200 tracks) as linked `__shard_of:` docs so Web & Android merge them seamlessly
+                val desiredShards = hashSetOf<String>()
+                for (k in 1 until chunks.size) {
+                    val partNum = k + 1
+                    val shardId = CloudSyncSchema.sanitizeDocId("${cloudId.take(115)}__part$partNum", "pl")
+                    desiredShards.add(shardId)
+                    val shardRef = h.firestore.collection("users").document(uid)
+                        .collection("playlists").document(shardId)
+                    val shardExists = (shardId in knownRemotePlaylistIds) ||
+                        runCatching { shardRef.get().await().exists() }.getOrDefault(false)
+                    val shardPayload = CloudSyncSchema.buildPlaylistPayload(
+                        cloudPlaylistId = shardId,
+                        uid = uid,
+                        name = "${playlist.name.take(105)} (Part $partNum)",
+                        description = "__shard_of:$cloudId:$partNum",
+                        coverUrl = playlist.artworkPath,
+                        folderId = null,
+                        excludeFromTaste = false,
+                        tracks = chunks[k],
+                        hiddenTrackIds = emptySet(),
+                        includeCreatedAt = !shardExists,
+                    )
+                    if (!shardExists) {
+                        shardRef.set(shardPayload).await()
+                    } else {
+                        shardRef.update(
+                            mapOf(
+                                "tracks" to shardPayload["tracks"],
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        ).await()
+                    }
+                    knownRemotePlaylistIds.add(shardId)
+                }
+
+                val shardPrefix = "${cloudId.take(115)}__part"
+                knownRemotePlaylistIds.filter { it.startsWith(shardPrefix) && it !in desiredShards }.forEach { staleId ->
+                    runCatching {
+                        h.firestore.collection("users").document(uid)
+                            .collection("playlists").document(staleId).delete().await()
+                    }
+                    knownRemotePlaylistIds.remove(staleId)
+                }
+                markSyncedNow()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1148,12 +1203,36 @@ class CloudSyncRepository(
     }
 
     private suspend fun applyRemotePlaylists(docs: List<DocumentSnapshot>) {
+        val shardPrefix = "__shard_of:"
         val seenRemoteCloudIds = hashSetOf<String>()
+        val primaries = mutableListOf<Pair<DocumentSnapshot, Map<String, Any?>>>()
+        val shardsByParent = hashMapOf<String, MutableList<Pair<Int, List<AudioTrack>>>>()
+
+        for (doc in docs) {
+            val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: continue
+            val cloudId = (data["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: doc.id
+            seenRemoteCloudIds.add(cloudId)
+            val desc = (data["description"] as? String)?.trim().orEmpty()
+            if (desc.startsWith(shardPrefix)) {
+                val parts = desc.removePrefix(shardPrefix).split(":")
+                val parentId = parts.getOrNull(0)?.trim().orEmpty()
+                val partNum = parts.getOrNull(1)?.toIntOrNull() ?: 2
+                if (parentId.isNotEmpty()) {
+                    @Suppress("UNCHECKED_CAST")
+                    val rawShardTracks = (data["tracks"] as? List<*>)
+                        ?.mapNotNull { it as? Map<String, Any?> }
+                        .orEmpty()
+                    val shardTracks = rawShardTracks.mapNotNull { CloudSyncSchema.parseCompactTrackMap(it) }
+                    shardsByParent.getOrPut(parentId) { mutableListOf() }.add(partNum to shardTracks)
+                    continue
+                }
+            }
+            primaries.add(doc to data)
+        }
+
         runApplyingRemote {
-            for (doc in docs) {
-                val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: continue
+            for ((doc, data) in primaries) {
                 val cloudId = (data["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: doc.id
-                seenRemoteCloudIds.add(cloudId)
                 val browseId = "${CloudSyncSchema.CLOUD_BROWSE_ID_PREFIX}$cloudId"
                 val name = (data["name"] as? String)?.trim()?.ifBlank { "Untitled Playlist" } ?: "Untitled Playlist"
                 val description = (data["description"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
@@ -1166,7 +1245,9 @@ class CloudSyncRepository(
                 val rawTracks = (data["tracks"] as? List<*>)
                     ?.mapNotNull { it as? Map<String, Any?> }
                     .orEmpty()
-                val parsedTracks = rawTracks.mapNotNull { CloudSyncSchema.parseCompactTrackMap(it) }
+                val baseTracks = rawTracks.mapNotNull { CloudSyncSchema.parseCompactTrackMap(it) }
+                val orderedShards = shardsByParent[cloudId]?.sortedBy { it.first }?.flatMap { it.second }.orEmpty()
+                val parsedTracks = baseTracks + orderedShards
                 if (parsedTracks.isNotEmpty()) {
                     songDao.upsertPreservingUserState(parsedTracks.map(SongEntity::fromAudioTrack))
                 }
