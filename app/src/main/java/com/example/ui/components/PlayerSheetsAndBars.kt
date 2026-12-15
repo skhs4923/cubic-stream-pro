@@ -311,6 +311,40 @@ fun MiniPlayerBar(
                     )
                 }
 
+                val miniDownloadState = remember(track.mediaId, activeDownloads, downloadEntries) {
+                    resolveTrackDownloadState(track.mediaId, activeDownloads, downloadEntries)
+                }
+                IconButton(
+                    onClick = {
+                        when {
+                            miniDownloadState.isDownloading -> onCancelDownload(track.mediaId)
+                            miniDownloadState.isDownloaded -> onRemoveDownload(track.mediaId)
+                            else -> onDownloadTrack(track)
+                        }
+                    },
+                    modifier = Modifier.testTag("mini_player_download_button"),
+                ) {
+                    when {
+                        miniDownloadState.isDownloading -> CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = SpotifyGreen,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        miniDownloadState.isDownloaded -> Icon(
+                            imageVector = Icons.Rounded.DownloadDone,
+                            contentDescription = "Downloaded",
+                            tint = SpotifyGreen,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "Download",
+                            tint = SpotifyTextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = { onToggleFavorite(track.mediaId) },
                     modifier = Modifier.testTag("mini_player_favorite_button"),
@@ -904,6 +938,36 @@ fun NowPlayingOverlay(
                                         contentDescription = stringResource(R.string.cd_exclude_taste_profile),
                                         tint = if (isExcludedFromTasteProfile) Color.White else Color.White.copy(alpha = 0.85f),
                                         modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    when {
+                                        trackDownloadState.isDownloading -> onCancelDownload(track.mediaId)
+                                        trackDownloadState.isDownloaded -> onRemoveDownload(track.mediaId)
+                                        else -> onDownloadTrack(track)
+                                    }
+                                },
+                                modifier = Modifier.testTag("now_playing_download_button"),
+                            ) {
+                                when {
+                                    trackDownloadState.isDownloading -> CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = SpotifyGreen,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    trackDownloadState.isDownloaded -> Icon(
+                                        imageVector = Icons.Rounded.DownloadDone,
+                                        contentDescription = "Downloaded",
+                                        tint = SpotifyGreen,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                    else -> Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = "Download",
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(26.dp),
                                     )
                                 }
                             }
