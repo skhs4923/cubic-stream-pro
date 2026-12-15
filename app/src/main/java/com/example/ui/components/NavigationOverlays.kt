@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TableChart
@@ -659,6 +660,7 @@ fun ProfileSignInDialog(
     cloudSyncState: CloudSyncState = CloudSyncState(),
     onDismiss: () -> Unit,
     onGoogleSignIn: () -> Unit = {},
+    onGoogleBrowserSignIn: () -> Unit = {},
     onCloudSignOut: () -> Unit = {},
     onCloudSyncNow: () -> Unit = {},
     onSaveProfileName: (String?) -> Unit,
@@ -815,29 +817,78 @@ fun ProfileSignInDialog(
                                 }
                             }
                         } else {
-                            Button(
-                                onClick = onGoogleSignIn,
-                                enabled = cloudSyncState.status != CloudSyncStatus.SIGNING_IN,
-                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                    containerColor = Color.White,
-                                    contentColor = Color.Black,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("profile_dialog_google_sign_in_button"),
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (cloudSyncState.status == CloudSyncStatus.SIGNING_IN) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 2.dp,
-                                        color = Color.Black,
-                                        modifier = Modifier.size(16.dp),
+                                Button(
+                                    onClick = onGoogleSignIn,
+                                    enabled = cloudSyncState.status != CloudSyncStatus.SIGNING_IN,
+                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                        containerColor = Color.White,
+                                        contentColor = Color.Black,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("profile_dialog_google_sign_in_button"),
+                                ) {
+                                    if (cloudSyncState.status == CloudSyncStatus.SIGNING_IN) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            color = Color.Black,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.cloud_sync_sign_in_google),
+                                        fontWeight = FontWeight.Bold,
                                     )
-                                    Spacer(Modifier.width(8.dp))
                                 }
-                                Text(
-                                    text = stringResource(R.string.cloud_sync_sign_in_google),
-                                    fontWeight = FontWeight.Bold,
-                                )
+
+                                if (cloudSyncState.recommendBrowserSignIn || !cloudSyncState.errorMessage.isNullOrBlank()) {
+                                    Button(
+                                        onClick = onGoogleBrowserSignIn,
+                                        enabled = cloudSyncState.status != CloudSyncStatus.SIGNING_IN,
+                                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                            containerColor = com.example.ui.theme.SpotifyGreen,
+                                            contentColor = Color.Black,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("profile_dialog_google_browser_sign_in_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.OpenInBrowser,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = stringResource(R.string.cloud_sync_continue_google_browser),
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = onGoogleBrowserSignIn,
+                                        enabled = cloudSyncState.status != CloudSyncStatus.SIGNING_IN,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("profile_dialog_google_browser_sign_in_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.OpenInBrowser,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = stringResource(R.string.cloud_sync_continue_google_browser),
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

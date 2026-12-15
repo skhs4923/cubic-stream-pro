@@ -155,6 +155,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleIncomingAudioIntent(intent)
+        viewModel.checkPendingCloudAuthResult(this)
 
         setContent {
             val themeSettings by viewModel.themeSettings.collectAsStateWithLifecycle()
@@ -187,6 +188,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.checkPendingCloudAuthResult(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1027,6 +1033,7 @@ private fun CubicMusicRoot(
                                     onDisconnectDiscord = extensionsViewModel::disconnectDiscordRpc,
                                     cloudSyncState = cloudSyncState,
                                     onGoogleSignIn = { viewModel.signInWithGoogle(context) },
+                                    onGoogleBrowserSignIn = { viewModel.signInWithGoogleBrowser(context) },
                                     onCloudSignOut = { viewModel.signOutCloud(context) },
                                     onCloudSyncNow = viewModel::syncCloudNow,
                                 )
@@ -1081,6 +1088,7 @@ private fun CubicMusicRoot(
                 onDisconnectDiscord = extensionsViewModel::disconnectDiscordRpc,
                 cloudSyncState = cloudSyncState,
                 onGoogleSignIn = { viewModel.signInWithGoogle(context) },
+                onGoogleBrowserSignIn = { viewModel.signInWithGoogleBrowser(context) },
                 onCloudSignOut = { viewModel.signOutCloud(context) },
                 onCloudSyncNow = viewModel::syncCloudNow,
             )
@@ -1425,6 +1433,7 @@ private fun CubicMusicRoot(
                 cloudSyncState = cloudSyncState,
                 onDismiss = { profileDialogVisible = false },
                 onGoogleSignIn = { viewModel.signInWithGoogle(context) },
+                onGoogleBrowserSignIn = { viewModel.signInWithGoogleBrowser(context) },
                 onCloudSignOut = { viewModel.signOutCloud(context) },
                 onCloudSyncNow = viewModel::syncCloudNow,
                 onSaveProfileName = { name ->
@@ -1448,11 +1457,11 @@ private fun CubicMusicRoot(
                     TextButton(
                         onClick = {
                             signInDiagnosticDialogMessage = null
-                            viewModel.signInWithGoogle(context)
+                            viewModel.signInWithGoogleBrowser(context)
                         },
-                        modifier = Modifier.testTag("sign_in_diagnostic_retry_button"),
+                        modifier = Modifier.testTag("sign_in_diagnostic_browser_button"),
                     ) {
-                        Text("Retry Sign-In")
+                        Text(stringResource(R.string.cloud_sync_continue_google_browser))
                     }
                 },
                 dismissButton = {

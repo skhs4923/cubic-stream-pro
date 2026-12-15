@@ -413,6 +413,7 @@ fun AudioEngineDspScreen(
     onDisconnectDiscord: () -> Unit = {},
     cloudSyncState: CloudSyncState = CloudSyncState(),
     onGoogleSignIn: () -> Unit = {},
+    onGoogleBrowserSignIn: () -> Unit = {},
     onCloudSignOut: () -> Unit = {},
     onCloudSyncNow: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -635,23 +636,67 @@ fun AudioEngineDspScreen(
                     }
                 }
             } else {
-                Button(
-                    onClick = onGoogleSignIn,
-                    enabled = cloudSyncState.status != CloudSyncStatus.SIGNING_IN,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_cloud_google_sign_in_button"),
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (cloudSyncState.status == CloudSyncStatus.SIGNING_IN) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = onGoogleSignIn,
+                        enabled = cloudSyncState.status != CloudSyncStatus.SIGNING_IN,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_cloud_google_sign_in_button"),
+                    ) {
+                        if (cloudSyncState.status == CloudSyncStatus.SIGNING_IN) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(stringResource(R.string.cloud_sync_sign_in_google))
                     }
-                    Text(stringResource(R.string.cloud_sync_sign_in_google))
+
+                    if (cloudSyncState.recommendBrowserSignIn || !cloudSyncState.errorMessage.isNullOrBlank()) {
+                        FilledTonalButton(
+                            onClick = onGoogleBrowserSignIn,
+                            enabled = cloudSyncState.status != CloudSyncStatus.SIGNING_IN,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_cloud_google_browser_sign_in_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.OpenInBrowser,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.cloud_sync_continue_google_browser),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onGoogleBrowserSignIn,
+                            enabled = cloudSyncState.status != CloudSyncStatus.SIGNING_IN,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_cloud_google_browser_sign_in_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.OpenInBrowser,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.cloud_sync_continue_google_browser))
+                        }
+                    }
                 }
             }
         }

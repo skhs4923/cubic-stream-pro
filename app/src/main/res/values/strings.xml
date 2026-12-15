@@ -350,6 +350,7 @@
     <string name="cloud_sync_title">Cloud Sync</string>
     <string name="cloud_sync_subtitle">Live two-way sync with Music Stream Pro Web</string>
     <string name="cloud_sync_sign_in_google">Sign in with Google</string>
+    <string name="cloud_sync_continue_google_browser">Continue with Google (Browser)</string>
     <string name="cloud_sync_sign_out">Sign out</string>
     <string name="cloud_sync_now">Sync Now</string>
     <string name="cloud_sync_status_live">Live synced</string>

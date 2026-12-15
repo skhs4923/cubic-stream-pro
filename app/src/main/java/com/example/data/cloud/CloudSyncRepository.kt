@@ -56,6 +56,7 @@ data class CloudSyncState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val lastErrorTimestampMs: Long? = null,
+    val recommendBrowserSignIn: Boolean = false,
     val syncedPlaylistsCount: Int = 0,
     val syncedLikedCount: Int = 0,
     val syncedFoldersCount: Int = 0,
@@ -219,13 +220,19 @@ class CloudSyncRepository(
                     val user = h.auth.currentUser
                     _state.update {
                         if (user != null) {
-                            it.copy(status = CloudSyncStatus.SYNCED, statusMessage = null, errorMessage = null)
+                            it.copy(
+                                status = CloudSyncStatus.SYNCED,
+                                statusMessage = null,
+                                errorMessage = null,
+                                recommendBrowserSignIn = false,
+                            )
                         } else {
                             it.copy(
                                 status = CloudSyncStatus.SIGNED_OUT,
                                 statusMessage = null,
-                                errorMessage = result.diagnosticMessage,
+                                errorMessage = "${result.diagnosticMessage} — Tap \"Continue with Google (Browser)\" below to sign in directly.",
                                 lastErrorTimestampMs = System.currentTimeMillis(),
+                                recommendBrowserSignIn = true,
                             )
                         }
                     }
@@ -236,11 +243,102 @@ class CloudSyncRepository(
                             status = if (h.auth.currentUser != null) CloudSyncStatus.ERROR else CloudSyncStatus.SIGNED_OUT,
                             errorMessage = result.message,
                             lastErrorTimestampMs = System.currentTimeMillis(),
+                            recommendBrowserSignIn = true,
                             statusMessage = null,
                         )
                     }
                 }
             }
+        }
+    }
+
+    suspend fun signInWithGoogleBrowser(activityContext: Context) {
+        val h = handles ?: CloudFirebaseBootstrap.initialize(activityContext)?.also { initialized ->
+            handles = initialized
+            initialized.auth.addAuthStateListener(authStateListener)
+        }
+        if (h == null) {
+            val detail = CloudFirebaseBootstrap.lastInitFailureReason
+                ?: "Cloud Sync needs FIREBASE_API_KEY in AI Studio Secrets (or R.string.firebase_web_api_key / google-services.json) for project ${CloudFirebaseBootstrap.PROJECT_ID}."
+            _state.update {
+                it.copy(
+                    status = CloudSyncStatus.NOT_CONFIGURED,
+                    isConfigured = false,
+                    errorMessage = detail,
+                    lastErrorTimestampMs = System.currentTimeMillis(),
+                    statusMessage = null,
+                )
+            }
+            return
+        }
+        if (_state.value.status == CloudSyncStatus.SIGNING_IN) return
+        _state.update {
+            it.copy(
+                status = CloudSyncStatus.SIGNING_IN,
+                statusMessage = "Opening Google Sign-In in browser…",
+                errorMessage = null,
+            )
+        }
+        withContext(Dispatchers.Main.immediate) {
+            when (val result = CloudAuthManager.signInWithGoogleBrowserProvider(activityContext, h.firebaseApp)) {
+                is CloudAuthResult.Success -> {
+                    onUserAuthenticated(result.user)
+                }
+                is CloudAuthResult.Cancelled -> {
+                    val user = h.auth.currentUser
+                    _state.update {
+                        if (user != null) {
+                            it.copy(status = CloudSyncStatus.SYNCED, statusMessage = null, errorMessage = null)
+                        } else {
+                            it.copy(
+                                status = CloudSyncStatus.SIGNED_OUT,
+                                statusMessage = null,
+                                errorMessage = result.diagnosticMessage,
+                                lastErrorTimestampMs = System.currentTimeMillis(),
+                                recommendBrowserSignIn = true,
+                            )
+                        }
+                    }
+                }
+                is CloudAuthResult.Error -> {
+                    _state.update {
+                        it.copy(
+                            status = if (h.auth.currentUser != null) CloudSyncStatus.ERROR else CloudSyncStatus.SIGNED_OUT,
+                            errorMessage = result.message,
+                            lastErrorTimestampMs = System.currentTimeMillis(),
+                            recommendBrowserSignIn = true,
+                            statusMessage = null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun checkPendingAuthResult(appOrActivityContext: Context) {
+        val h = handles ?: CloudFirebaseBootstrap.initialize(appOrActivityContext)?.also { initialized ->
+            handles = initialized
+            initialized.auth.addAuthStateListener(authStateListener)
+        } ?: return
+        val existingUser = h.auth.currentUser
+        if (existingUser != null && _state.value.uid != existingUser.uid) {
+            onUserAuthenticated(existingUser)
+            return
+        }
+        when (val result = CloudAuthManager.consumePendingAuthResult(h.firebaseApp)) {
+            is CloudAuthResult.Success -> onUserAuthenticated(result.user)
+            is CloudAuthResult.Error -> {
+                _state.update {
+                    it.copy(
+                        status = if (h.auth.currentUser != null) CloudSyncStatus.ERROR else CloudSyncStatus.SIGNED_OUT,
+                        errorMessage = result.message,
+                        lastErrorTimestampMs = System.currentTimeMillis(),
+                        recommendBrowserSignIn = true,
+                        statusMessage = null,
+                    )
+                }
+            }
+            else -> Unit
         }
     }
 

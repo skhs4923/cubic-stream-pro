@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialCustomException
 import androidx.credentials.exceptions.NoCredentialException
+import androidx.test.core.app.ApplicationProvider
 import com.example.data.cloud.CloudAuthManager
 import com.example.data.cloud.CloudAuthManager.findActivity
 import com.example.data.cloud.CloudFirebaseBootstrap
@@ -16,6 +17,9 @@ import com.example.ui.RootTab
 import com.example.ui.resolveBackNavigation
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -392,5 +396,28 @@ class BackNavigationAndAuthTest {
         )
         assertTrue(networkMsg.contains("Network error"))
         assertTrue(networkMsg.contains("IllegalStateException"))
+    }
+
+    @Test
+    fun googleOAuthProviderTargetsGoogleComForBrowserCustomTabFallback() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val testAppName = "oauth-provider-unit-test"
+        val firebaseApp = FirebaseApp.getApps(ctx).firstOrNull { it.name == testAppName }
+            ?: FirebaseApp.initializeApp(
+                ctx,
+                FirebaseOptions.Builder()
+                    .setProjectId(CloudFirebaseBootstrap.PROJECT_ID)
+                    .setApplicationId(CloudFirebaseBootstrap.APPLICATION_ID)
+                    .setApiKey("AIzaSyUnitTestPlaceholderKey12345")
+                    .build(),
+                testAppName,
+            )
+        val auth = FirebaseAuth.getInstance(firebaseApp)
+        val provider = CloudAuthManager.buildGoogleOAuthProvider(auth)
+        assertEquals("google.com", provider.providerId)
+        assertEquals(
+            "180554954946-q3k2c26692t1u9d7hn5fm189cbjhb4be.apps.googleusercontent.com",
+            CloudFirebaseBootstrap.WEB_SERVER_CLIENT_ID,
+        )
     }
 }

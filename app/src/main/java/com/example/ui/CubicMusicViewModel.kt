@@ -101,6 +101,18 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun signInWithGoogleBrowser(activityContext: Context) {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            cloudSync.signInWithGoogleBrowser(activityContext)
+        }
+    }
+
+    fun checkPendingCloudAuthResult(context: Context) {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            cloudSync.checkPendingAuthResult(context)
+        }
+    }
+
     fun signOutCloud(activityContext: Context) {
         cloudSync.signOut(activityContext)
     }

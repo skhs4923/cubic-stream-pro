@@ -23,6 +23,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -164,6 +165,12 @@ object CloudFirebaseBootstrap {
                     .setStorageBucket(STORAGE_BUCKET)
                     .setApiKey(apiKey)
                     .build()
+                // Ensure [DEFAULT] FirebaseApp also exists when google-services.json is absent,
+                // so FirebaseAuth's Custom Tab OAuth redirect (GenericIdpActivity) can always resolve it.
+                if (existingApps.none { it.name == FirebaseApp.DEFAULT_APP_NAME }) {
+                    runCatching { FirebaseApp.initializeApp(appContext, options) }
+                        .onFailure { err -> Log.w("CloudSync", "Default FirebaseApp init skipped: ${err.message}") }
+                }
                 runCatching {
                     FirebaseApp.initializeApp(appContext, options, NAMED_APP_ID)
                 }.onFailure { err ->
@@ -627,6 +634,95 @@ object CloudAuthManager {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    internal fun buildGoogleOAuthProvider(auth: FirebaseAuth): OAuthProvider =
+        OAuthProvider.newBuilder("google.com", auth)
+            .setScopes(listOf("email", "profile"))
+            .addCustomParameter("prompt", "select_account")
+            .build()
+
+    /**
+     * Rock-solid Chrome Custom Tabs Google Sign-In via Firebase Auth's
+     * `startActivityForSignInWithProvider(activity, OAuthProvider("google.com"))`, bypassing
+     * Google Play Services Credential Manager (`GetCredentialCancellationException`) completely.
+     */
+    suspend fun signInWithGoogleBrowserProvider(
+        context: Context,
+        firebaseApp: FirebaseApp,
+    ): CloudAuthResult {
+        val activity: ComponentActivity = context.findActivity()
+            ?: return CloudAuthResult.Error(
+                "IllegalStateException: Unable to launch Browser Google Sign-In — ComponentActivity context not found (received ${context.javaClass.simpleName}).",
+            )
+
+        val auth = FirebaseAuth.getInstance(firebaseApp)
+        return withContext(Dispatchers.Main.immediate) {
+            try {
+                val pending = auth.pendingAuthResult
+                val authResult = if (pending != null) {
+                    Log.i("Auth", "Completing pending FirebaseAuth OAuth redirect result")
+                    pending.await()
+                } else {
+                    Log.i(
+                        "Auth",
+                        "Launching FirebaseAuth OAuthProvider(google.com) via Custom Tabs (app=${firebaseApp.name}, appId=${firebaseApp.options.applicationId})",
+                    )
+                    auth.startActivityForSignInWithProvider(activity, buildGoogleOAuthProvider(auth)).await()
+                }
+                val user = authResult.user ?: auth.currentUser
+                if (user != null) {
+                    Log.i("Auth", "Browser Google Sign-In succeeded for uid=${user.uid}")
+                    CloudAuthResult.Success(user)
+                } else {
+                    CloudAuthResult.Error(
+                        "IllegalStateException: Browser Google Sign-In completed, but FirebaseAuth returned a null user session.",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("Auth", "FirebaseAuth OAuthProvider(google.com) sign-in failed", e)
+                Timber.e(e, "FirebaseAuth OAuthProvider(google.com) sign-in failed")
+                CloudAuthResult.Error(
+                    formatSignInErrorMessage(
+                        throwable = e,
+                        packageName = activity.packageName,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Captures any completed `startActivityForSignInWithProvider` Custom Tab OAuth redirect if
+     * Android recreated `MainActivity` while the browser tab was active.
+     */
+    suspend fun consumePendingAuthResult(firebaseApp: FirebaseApp): CloudAuthResult? {
+        val auth = FirebaseAuth.getInstance(firebaseApp)
+        val pending = auth.pendingAuthResult ?: return null
+        return withContext(Dispatchers.Main.immediate) {
+            try {
+                val user = pending.await().user ?: auth.currentUser
+                if (user != null) {
+                    Log.i("Auth", "Recovered pending Browser Google Sign-In for uid=${user.uid}")
+                    CloudAuthResult.Success(user)
+                } else {
+                    null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("Auth", "Pending Browser Google Sign-In failed", e)
+                Timber.e(e, "Pending Browser Google Sign-In failed")
+                CloudAuthResult.Error(
+                    formatSignInErrorMessage(
+                        throwable = e,
+                        packageName = firebaseApp.applicationContext.packageName,
+                    ),
+                )
             }
         }
     }
