@@ -722,8 +722,37 @@ class CubicDownloadAndCacheManager(
                     return
                 }
 
-                if (!resolved.uri.startsWith("http://") && !resolved.uri.startsWith("https://")) {
-                    val reason = if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(resolved.uri)) {
+                var effectiveResolved = resolved
+                if (!effectiveResolved.uri.startsWith("http://") && !effectiveResolved.uri.startsWith("https://")) {
+                    if (attempt == 1) {
+                        delay(200L)
+                        continue
+                    }
+                    // Try alternate audio-only / Topic releases via Innertube search when primary videoId falls back to ytiframe://
+                    val searchQuery = "${track.title} ${track.artists.firstOrNull().orEmpty()}".trim()
+                    val alternates = runCatching {
+                        innertubeRepository.search(
+                            query = searchQuery,
+                            filter = com.cubicmusic.innertube.SearchFilter.SONGS,
+                        ).tracks.filter { it.mediaId != track.mediaId }.take(3)
+                    }.getOrDefault(emptyList())
+
+                    for (alt in alternates) {
+                        val altRes = innertubeRepository.resolvePlayableAudioTrack(
+                            track = alt,
+                            source = TrackSource.PLAYLIST,
+                            forceRefresh = true,
+                            excludeClients = excludedClients,
+                        ).getOrNull()
+                        if (altRes != null && (altRes.uri.startsWith("http://") || altRes.uri.startsWith("https://"))) {
+                            effectiveResolved = altRes.copy(mediaId = mediaId)
+                            break
+                        }
+                    }
+                }
+
+                if (!effectiveResolved.uri.startsWith("http://") && !effectiveResolved.uri.startsWith("https://")) {
+                    val reason = if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(effectiveResolved.uri)) {
                         "Track is only streamable via YouTube WebView player and cannot be downloaded offline"
                     } else {
                         "Direct offline audio stream unavailable for this track"
@@ -733,15 +762,15 @@ class CubicDownloadAndCacheManager(
                 }
 
                 val ext = when {
-                    resolved.mimeType?.contains("mpeg", true) == true -> "mp3"
-                    resolved.mimeType?.contains("webm", true) == true -> "webm"
-                    resolved.mimeType?.contains("ogg", true) == true -> "ogg"
+                    effectiveResolved.mimeType?.contains("mpeg", true) == true -> "mp3"
+                    effectiveResolved.mimeType?.contains("webm", true) == true -> "webm"
+                    effectiveResolved.mimeType?.contains("ogg", true) == true -> "ogg"
                     else -> "m4a"
                 }
                 val finalFile = File(downloadsDir, "$mediaId.$ext")
                 val partFile = File(downloadsDir, "$mediaId.$ext.part")
 
-                database.songDao().upsertPreservingUserState(listOf(SongEntity.fromAudioTrack(resolved)))
+                database.songDao().upsertPreservingUserState(listOf(SongEntity.fromAudioTrack(effectiveResolved)))
                 database.downloadAndCacheDao().upsertDownload(
                     DownloadEntryEntity(
                         mediaId = mediaId,
@@ -751,16 +780,16 @@ class CubicDownloadAndCacheManager(
                     ),
                 )
 
-                val downloadUa = resolved.streamUserAgent
-                    ?: innertubeRepository.lookupUserAgentForUrl(resolved.uri)
+                val downloadUa = effectiveResolved.streamUserAgent
+                    ?: innertubeRepository.lookupUserAgentForUrl(effectiveResolved.uri)
                     ?: InnertubeClientType.DEFAULT_STREAM_USER_AGENT
 
                 val outcome = downloadAudioStreamFast(
                     mediaId = mediaId,
                     title = track.title,
-                    streamUrl = resolved.uri,
+                    streamUrl = effectiveResolved.uri,
                     userAgent = downloadUa,
-                    clientLabel = resolved.resolvedClientName ?: "DIRECT",
+                    clientLabel = effectiveResolved.resolvedClientName ?: "DIRECT",
                     finalFile = finalFile,
                     partFile = partFile,
                     partialCache = partialCache,
@@ -772,9 +801,9 @@ class CubicDownloadAndCacheManager(
                         return
                     }
                     is StreamDownloadOutcome.Http403 -> {
-                        Timber.w("Download HTTP 403 for %s via %s — evicting & advancing fallback", mediaId, resolved.resolvedClientName)
-                        innertubeRepository.evictCachedStream(mediaId, resolved.uri)
-                        resolved.resolvedClientName?.let { clientName ->
+                        Timber.w("Download HTTP 403 for %s via %s — evicting & advancing fallback", mediaId, effectiveResolved.resolvedClientName)
+                        innertubeRepository.evictCachedStream(mediaId, effectiveResolved.uri)
+                        effectiveResolved.resolvedClientName?.let { clientName ->
                             innertubeRepository.recordClientFailedWith403(clientName)
                             InnertubeClientType.entries.firstOrNull { it.clientName == clientName }?.let {
                                 excludedClients.add(it)
