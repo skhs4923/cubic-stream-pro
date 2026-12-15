@@ -1235,6 +1235,7 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun updateStorageSettings(settings: EngineStorageSettings) {
+        val previousStreamer = storageSettings.value.streamerMode
         YouTubeIFrameFallbackBridge.setAutoplayEnabled(settings.autoplayEnabled)
         app.innertubeRepository.setDataSaverEnabled(settings.dataSaverEnabled)
         app.innertubeRepository.setStreamerMode(settings.streamerMode.id)
@@ -1243,6 +1244,19 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
             downloadAndCacheManager.updateMaxCacheSizeBytes(settings.maxPlaybackCacheBytes)
             PlaybackServiceBridge.dispatch(app) { engine ->
                 engine.updateStorageSettings(settings)
+            }
+            if (previousStreamer != settings.streamerMode) {
+                val activeState = playbackState.value
+                val activeTrack = activeState.currentTrack
+                if (activeTrack != null && !activeTrack.isLocal) {
+                    app.innertubeRepository.evictCachedStream(activeTrack.mediaId, activeTrack.uri)
+                    val q = activeState.queue.ifEmpty { listOf(activeTrack) }
+                    val idx = activeState.currentIndex.coerceIn(0, q.lastIndex)
+                    YouTubeIFrameFallbackBridge.stop()
+                    PlaybackServiceBridge.dispatch(app) { engine ->
+                        engine.playQueue(q, idx)
+                    }
+                }
             }
             cloudSync.pushUserProfileAndSettings()
         }
