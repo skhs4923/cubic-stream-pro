@@ -2,6 +2,7 @@ package com.cubicmusic.innertube
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -438,42 +439,48 @@ class InnertubeHttpClient(
         // automatically skipping any client that hit HTTP 403 (such as IOS).
         val cleanYtId = PoTokenAndSignatureEngine.normalizeMediaId(videoId)
         if (AudiusApiClient.isLikelyYouTubeVideoId(cleanYtId)) {
-            val poBundle = runCatching { poTokenEngine.getOrFetchPoTokenBundle() }.getOrNull()
-            val clientOrder = buildDirectClientOrder(
-                preferredClient = preferredClient,
-                excludeClients = excludeClients,
-            )
+            val fastDirect = withTimeoutOrNull(8_000L) {
+                val poBundle = runCatching { poTokenEngine.getOrFetchPoTokenBundle() }.getOrNull()
+                val clientOrder = buildDirectClientOrder(
+                    preferredClient = preferredClient,
+                    excludeClients = excludeClients,
+                )
 
-            for (clientType in clientOrder) {
-                tried += clientType.clientName
-                val direct = if (clientType == InnertubeClientType.NEWPIPE_EXTRACTOR) {
-                    newPipeFallback.extractBestAudioStream(
-                        videoId = cleanYtId,
-                        poTokenEngine = poTokenEngine,
-                        validateReachability = validateReachability,
-                    )?.takeUnless { it.streamUrl in failedStreamUrls }
-                } else {
-                    tryResolveDirectYouTubeAudio(
-                        videoId = cleanYtId,
-                        clientType = clientType,
-                        visitorData = poBundle?.visitorData,
-                        poToken = poBundle?.poToken,
-                        validateReachability = validateReachability,
-                    )
+                for (clientType in clientOrder) {
+                    tried += clientType.clientName
+                    val direct = if (clientType == InnertubeClientType.NEWPIPE_EXTRACTOR) {
+                        newPipeFallback.extractBestAudioStream(
+                            videoId = cleanYtId,
+                            poTokenEngine = poTokenEngine,
+                            validateReachability = validateReachability,
+                        )?.takeUnless { it.streamUrl in failedStreamUrls }
+                    } else {
+                        tryResolveDirectYouTubeAudio(
+                            videoId = cleanYtId,
+                            clientType = clientType,
+                            visitorData = poBundle?.visitorData,
+                            poToken = poBundle?.poToken,
+                            validateReachability = validateReachability,
+                        )
+                    }
+                    if (direct != null) {
+                        Timber.i(
+                            "Resolved direct original audio via %s (%d kbps, UA=%s) for %s",
+                            clientType.clientName,
+                            direct.bitrateBps / 1000,
+                            direct.userAgent.take(40),
+                            cleanYtId,
+                        )
+                        return@withTimeoutOrNull StreamResolutionResult.Success(
+                            primary = direct,
+                            resolvedVia = clientType.clientName,
+                        )
+                    }
                 }
-                if (direct != null) {
-                    Timber.i(
-                        "Resolved direct original audio via %s (%d kbps, UA=%s) for %s",
-                        clientType.clientName,
-                        direct.bitrateBps / 1000,
-                        direct.userAgent.take(40),
-                        cleanYtId,
-                    )
-                    return@withContext StreamResolutionResult.Success(
-                        primary = direct,
-                        resolvedVia = clientType.clientName,
-                    )
-                }
+                null
+            }
+            if (fastDirect != null) {
+                return@withContext fastDirect
             }
 
             // Optional Omada/Piped fallback when omadaBaseUrl is configured
