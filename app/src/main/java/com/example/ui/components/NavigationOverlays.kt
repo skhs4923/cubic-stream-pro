@@ -82,6 +82,7 @@ fun CreateActionSheet(
     onCreatePlaylist: (String) -> Unit,
     onCreatePlaylistFolder: (String) -> Unit = {},
     onImportCsv: () -> Unit,
+    onImportSpotifyPlaylist: (String) -> Unit = {},
     onImportPlaylistFile: () -> Unit = {},
     onImportLocalAudio: () -> Unit,
     onOpenRewind: () -> Unit,
@@ -91,7 +92,9 @@ fun CreateActionSheet(
 ) {
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showSpotifyImportDialog by remember { mutableStateOf(false) }
     var playlistNameDraft by remember { mutableStateOf("") }
+    var spotifyUrlDraft by remember { mutableStateOf("") }
 
     if (showCreateFolderDialog) {
         PlaylistFolderNameDialog(
@@ -102,6 +105,52 @@ fun CreateActionSheet(
                 onCreatePlaylistFolder(name)
                 showCreateFolderDialog = false
                 onDismiss()
+            },
+        )
+    }
+
+    if (showSpotifyImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showSpotifyImportDialog = false },
+            title = { Text("Import from Spotify") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Paste a public Spotify playlist link:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = spotifyUrlDraft,
+                        onValueChange = { spotifyUrlDraft = it },
+                        placeholder = { Text("https://open.spotify.com/playlist/...") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("spotify_playlist_url_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = spotifyUrlDraft.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onImportSpotifyPlaylist(trimmed)
+                            spotifyUrlDraft = ""
+                            showSpotifyImportDialog = false
+                            onDismiss()
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_import_spotify_button"),
+                ) {
+                    Text("Import")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSpotifyImportDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             },
         )
     }
@@ -232,6 +281,14 @@ fun CreateActionSheet(
                             onImportCsv()
                         },
                         testTag = "create_sheet_import_csv",
+                    )
+                    CreateSheetRow(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        title = "Import from Spotify",
+                        subtitle = "Paste a public Spotify playlist URL to import tracks",
+                        accent = Color(0xFF1DB954),
+                        onClick = { showSpotifyImportDialog = true },
+                        testTag = "create_sheet_import_spotify",
                     )
                     CreateSheetRow(
                         icon = Icons.AutoMirrored.Rounded.PlaylistAdd,

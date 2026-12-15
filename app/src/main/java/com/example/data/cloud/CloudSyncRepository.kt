@@ -1195,7 +1195,16 @@ class CloudSyncRepository(
                     )
                 }
 
-                playlistDao.replaceSongsInPlaylist(localPlaylistId, parsedTracks.map { it.mediaId })
+                val existingLocalMediaIds = playlistDao.getSongsInPlaylistSnapshot(localPlaylistId).map { it.mediaId }
+                val remoteMediaIds = parsedTracks.map { it.mediaId }
+                val finalMediaIds = if (remoteMediaIds.size >= 200 && existingLocalMediaIds.size > remoteMediaIds.size) {
+                    // Firestore rules cap `tracks` at 200 items per doc; preserve local overflow tracks (201+)
+                    val remoteSet = remoteMediaIds.toHashSet()
+                    remoteMediaIds + existingLocalMediaIds.filter { it !in remoteSet }
+                } else {
+                    remoteMediaIds
+                }
+                playlistDao.replaceSongsInPlaylist(localPlaylistId, finalMediaIds)
                 trackPrefs.movePlaylistToFolder(localPlaylistId, folderId)
 
                 val hiddenIds = (data["hiddenTrackIds"] as? List<*>)

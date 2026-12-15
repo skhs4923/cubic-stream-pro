@@ -7,6 +7,8 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cubicmusic.extensions.CanvasAsset
+import com.cubicmusic.extensions.CsvFormatType
+import com.cubicmusic.extensions.CsvImportRow
 import com.cubicmusic.extensions.DiscordActivityPayload
 import com.cubicmusic.extensions.LyricsLine
 import com.cubicmusic.extensions.LyricsProviderId
@@ -517,6 +519,143 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
         }
+    }
+
+    fun importSpotifyPlaylist(spotifyUrl: String) {
+        val playlistId = extractSpotifyPlaylistId(spotifyUrl)
+        if (playlistId == null) {
+            _extensionStatusBanner.value = "Invalid Spotify playlist link. Paste a link like https://open.spotify.com/playlist/..."
+            return
+        }
+        csvImportJob?.cancel()
+        csvImportJob = viewModelScope.launch {
+            _csvBubbleState.value = CsvImportBubbleState(
+                progress = CsvImportProgress(
+                    playlistName = "Spotify Playlist",
+                    detectedFormat = CsvFormatType.SPOTIFY_EXPORT,
+                    totalRows = 1,
+                    processedRows = 0,
+                    matchedCount = 0,
+                    failedCount = 0,
+                    currentTrackTitle = "Fetching Spotify playlist…",
+                    isCompleted = false,
+                ),
+                isCollapsed = false,
+            )
+
+            val fetched = withContext(Dispatchers.IO) {
+                runCatching { fetchSpotifyPlaylistRows(playlistId) }
+            }
+
+            val pair = fetched.getOrNull()
+            if (pair == null || pair.second.isEmpty()) {
+                _csvBubbleState.value = CsvImportBubbleState()
+                _extensionStatusBanner.value = fetched.exceptionOrNull()?.localizedMessage
+                    ?: "Could not read Spotify playlist (make sure the playlist is public)"
+                return@launch
+            }
+
+            val (playlistName, rows) = pair
+            _csvBubbleState.value = CsvImportBubbleState(
+                progress = CsvImportProgress(
+                    playlistName = playlistName,
+                    detectedFormat = CsvFormatType.SPOTIFY_EXPORT,
+                    totalRows = rows.size.coerceAtLeast(1),
+                    processedRows = 0,
+                    matchedCount = 0,
+                    failedCount = 0,
+                    currentTrackTitle = "Matching ${rows.size} Spotify track(s)…",
+                    isCompleted = false,
+                ),
+                isCollapsed = false,
+            )
+
+            csvImporter.matchRowsFlow(
+                format = CsvFormatType.SPOTIFY_EXPORT,
+                rows = rows,
+                fallbackPlaylistName = playlistName,
+            ).collect { progress ->
+                _csvBubbleState.update { it.copy(progress = progress) }
+                if (progress.isCompleted && progress.matchedTracks.isNotEmpty()) {
+                    persistImportedCsvPlaylist(progress)
+                }
+            }
+        }
+    }
+
+    private fun extractSpotifyPlaylistId(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+        val urlRegex = Regex("""(?:open\.spotify\.com/(?:embed/)?playlist/|spotify:playlist:)([A-Za-z0-9]+)""")
+        urlRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
+        if (Regex("^[A-Za-z0-9]{15,32}$").matches(trimmed)) return trimmed
+        return null
+    }
+
+    private fun fetchSpotifyPlaylistRows(playlistId: String): Pair<String, List<CsvImportRow>> {
+        val embedUrl = "https://open.spotify.com/embed/playlist/$playlistId"
+        val conn = (java.net.URL(embedUrl).openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = 15000
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            )
+        }
+        val html = try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException("Spotify returned HTTP $code")
+            }
+            body
+        } finally {
+            conn.disconnect()
+        }
+
+        val jsonMatch = Regex("""<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
+            .find(html)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?: throw IllegalStateException("Could not parse Spotify playlist metadata")
+
+        val root = org.json.JSONObject(jsonMatch)
+        val entity = root.optJSONObject("props")
+            ?.optJSONObject("pageProps")
+            ?.optJSONObject("state")
+            ?.optJSONObject("data")
+            ?.optJSONObject("entity")
+            ?: throw IllegalStateException("Playlist is private or unavailable")
+
+        val playlistName = entity.optString("name").trim()
+            .ifBlank { entity.optString("title").trim() }
+            .ifBlank { "Spotify Playlist" }
+        val trackList = entity.optJSONArray("trackList") ?: org.json.JSONArray()
+        val rows = buildList {
+            for (i in 0 until trackList.length()) {
+                val item = trackList.optJSONObject(i) ?: continue
+                val title = item.optString("title").trim()
+                val artist = item.optString("subtitle").trim()
+                if (title.isBlank()) continue
+                val durationMs = item.optLong("duration", 0L).takeIf { it > 0L }
+                add(
+                    CsvImportRow(
+                        playlistBrowseId = null,
+                        playlistName = playlistName,
+                        mediaId = null,
+                        title = title,
+                        artists = artist,
+                        album = playlistName,
+                        durationMs = durationMs,
+                        thumbnailUrl = null,
+                        detectedFormat = CsvFormatType.SPOTIFY_EXPORT,
+                    ),
+                )
+            }
+        }
+        return playlistName to rows
     }
 
     private suspend fun persistImportedCsvPlaylist(progress: CsvImportProgress) {

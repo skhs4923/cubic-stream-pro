@@ -1109,6 +1109,7 @@ private fun CubicMusicRoot(
             onImportCsv = {
                 importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
             },
+            onImportSpotifyPlaylist = extensionsViewModel::importSpotifyPlaylist,
             onImportPlaylistFile = {
                 importPlaylistFileLauncher.launch(
                     arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "application/json", "text/plain", "*/*"),
