@@ -35,9 +35,9 @@ class InnertubeHttpClient(
 ) {
     private val httpClient: OkHttpClient = okHttpClient ?: OkHttpClient.Builder()
         .dns(Ipv4FirstDns())
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .writeTimeout(6, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
