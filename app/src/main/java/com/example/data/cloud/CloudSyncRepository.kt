@@ -79,12 +79,14 @@ data class CloudSyncState(
  */
 class CloudSyncRepository(
     private val context: Context,
-    private val handles: CloudFirebaseHandles?,
+    initialHandles: CloudFirebaseHandles?,
     private val database: CubicMusicDatabase,
     private val trackPrefs: TrackPreferencesRepository,
     private val dspPrefs: DspPreferencesRepository,
     private val storagePrefs: OfflineAndCachePreferences,
 ) {
+    @Volatile
+    private var handles: CloudFirebaseHandles? = initialHandles
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val songDao = database.songDao()
@@ -96,14 +98,14 @@ class CloudSyncRepository(
     private val lyricsPrefs = context.getSharedPreferences(LYRICS_PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(
-        if (handles == null) {
+        if (initialHandles == null) {
             CloudSyncState(
                 status = CloudSyncStatus.NOT_CONFIGURED,
                 isConfigured = false,
                 statusMessage = "Set FIREBASE_API_KEY in AI Studio Secrets to enable live cloud sync",
             )
         } else {
-            val user = handles.auth.currentUser
+            val user = initialHandles.auth.currentUser
             if (user != null) {
                 CloudSyncState(
                     status = CloudSyncStatus.SYNCING,
@@ -162,21 +164,28 @@ class CloudSyncRepository(
     }
 
     init {
-        if (handles != null) {
-            handles.auth.addAuthStateListener(authStateListener)
-            handles.auth.currentUser?.let { existingUser ->
+        if (initialHandles != null) {
+            initialHandles.auth.addAuthStateListener(authStateListener)
+            initialHandles.auth.currentUser?.let { existingUser ->
                 onUserAuthenticated(existingUser)
             }
         }
     }
 
     fun signInWithGoogle(activityContext: Context) {
-        val h = handles
+        val h = handles ?: CloudFirebaseBootstrap.initialize(activityContext)?.also { initialized ->
+            handles = initialized
+            initialized.auth.addAuthStateListener(authStateListener)
+        }
         if (h == null) {
+            val detail = CloudFirebaseBootstrap.lastInitFailureReason
+                ?: "Cloud Sync needs FIREBASE_API_KEY in AI Studio Secrets (or google-services.json) for project ${CloudFirebaseBootstrap.PROJECT_ID}."
             _state.update {
                 it.copy(
                     status = CloudSyncStatus.NOT_CONFIGURED,
-                    errorMessage = "Cloud Sync needs FIREBASE_API_KEY in AI Studio Secrets (or google-services.json) for project ${CloudFirebaseBootstrap.PROJECT_ID}.",
+                    isConfigured = false,
+                    errorMessage = detail,
+                    statusMessage = null,
                 )
             }
             return

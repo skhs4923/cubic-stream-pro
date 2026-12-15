@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Restore
@@ -742,11 +743,35 @@ fun ProfileSignInDialog(
                         }
 
                         if (!cloudSyncState.errorMessage.isNullOrBlank()) {
-                            Text(
-                                text = cloudSyncState.errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFFCA5A5),
-                            )
+                            Surface(
+                                color = Color(0xFF3F1616),
+                                shape = RoundedCornerShape(10.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    Color(0xFFF87171).copy(alpha = 0.45f),
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_dialog_cloud_error_banner"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = "Sign-in error",
+                                        tint = Color(0xFFFCA5A5),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = cloudSyncState.errorMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFFECACA),
+                                    )
+                                }
+                            }
                         } else if (!cloudSyncState.statusMessage.isNullOrBlank()) {
                             Text(
                                 text = cloudSyncState.statusMessage,

@@ -20,6 +20,14 @@ android {
     versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val envFirebaseApiKey = (
+      System.getenv("FIREBASE_API_KEY")
+        ?: (project.findProperty("FIREBASE_API_KEY") as? String)
+        ?: ""
+      ).trim()
+    val escapedEnvKey = envFirebaseApiKey.replace("\\", "\\\\").replace("\"", "\\\"")
+    buildConfigField("String", "FIREBASE_API_KEY_ENV", "\"$escapedEnvKey\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

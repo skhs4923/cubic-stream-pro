@@ -130,7 +130,7 @@ class CubicMusicApplication : Application() {
         cloudFirebaseHandles = CloudFirebaseBootstrap.initialize(applicationContext)
         cloudSyncRepository = CloudSyncRepository(
             context = applicationContext,
-            handles = cloudFirebaseHandles,
+            initialHandles = cloudFirebaseHandles,
             database = database,
             trackPrefs = trackPreferencesRepository,
             dspPrefs = dspPreferencesRepository,

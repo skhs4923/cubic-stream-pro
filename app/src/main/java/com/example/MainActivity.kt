@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -45,6 +46,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -72,11 +74,15 @@ import com.example.data.AudioTrack
 import com.example.data.PlaylistShareAndImportManager
 import com.example.data.backup.CubicBackupManager
 import com.example.playback.YouTubeIFrameHiddenHost
+import com.example.ui.BackNavigationAction
+import com.example.ui.BackNavigationSnapshot
 import com.example.ui.CubicMusicViewModel
 import com.example.ui.DiscoverPaneMode
 import com.example.ui.DiscoverViewModel
 import com.example.ui.ExtensionsViewModel
 import com.example.ui.LibrarySegment
+import com.example.ui.RootTab
+import com.example.ui.resolveBackNavigation
 import com.example.widget.CubicMusicWidgetProvider
 import com.example.widget.WidgetLaunchCommand
 import com.example.widget.WidgetStyleAndTiles
@@ -123,16 +129,17 @@ import com.example.ui.theme.SpotifyGreen
 import com.example.ui.theme.SpotifyTextSecondary
 
 private enum class CubicTab(
+    val rootTab: RootTab,
     val labelRes: Int,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val tag: String,
 ) {
-    HOME(R.string.nav_home, Icons.Rounded.Home, Icons.Outlined.Home, "nav_tab_home"),
-    SEARCH(R.string.nav_search, Icons.Rounded.Search, Icons.Rounded.Search, "nav_tab_search"),
-    LIBRARY(R.string.nav_library, Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic, "nav_tab_library"),
-    CAPSULE(R.string.nav_capsule, Icons.Rounded.AutoGraph, Icons.Outlined.AutoGraph, "nav_tab_capsule"),
-    SETTINGS(R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_tab_settings"),
+    HOME(RootTab.HOME, R.string.nav_home, Icons.Rounded.Home, Icons.Outlined.Home, "nav_tab_home"),
+    SEARCH(RootTab.SEARCH, R.string.nav_search, Icons.Rounded.Search, Icons.Rounded.Search, "nav_tab_search"),
+    LIBRARY(RootTab.LIBRARY, R.string.nav_library, Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic, "nav_tab_library"),
+    CAPSULE(RootTab.CAPSULE, R.string.nav_capsule, Icons.Rounded.AutoGraph, Icons.Outlined.AutoGraph, "nav_tab_capsule"),
+    SETTINGS(RootTab.SETTINGS, R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_tab_settings"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -478,6 +485,75 @@ private fun CubicMusicRoot(
         val message = lyricsState.statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         extensionsViewModel.clearLyricsStatusMessage()
+    }
+
+    LaunchedEffect(cloudSyncState.errorMessage) {
+        val message = cloudSyncState.errorMessage ?: return@LaunchedEffect
+        if (profileDialogVisible) {
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+        snackbarHostState.showSnackbar(
+            message = message,
+            duration = SnackbarDuration.Long,
+        )
+    }
+
+    val pendingBackAction = resolveBackNavigation(
+        BackNavigationSnapshot(
+            activeTab = selectedTab.rootTab,
+            isTvPreviewMode = tvPreviewMode,
+            isHardwareTv = isHardwareTv,
+            isProfileDialogOpen = profileDialogVisible,
+            isThemeDialogOpen = themeDialogVisible,
+            isAddToPlaylistDialogOpen = pendingAddToPlaylistTrack != null,
+            isShazamDialogOpen = shazamState.isDialogVisible,
+            isTrackOptionsSheetOpen = activeTrackOptions != null,
+            isSettingsAssistantOpen = settingsAssistantVisible,
+            isAudioOutputSheetOpen = audioOutputSheetVisible,
+            isSleepTimerSheetOpen = sleepTimerSheetVisible,
+            isCommentsSheetOpen = commentsSheetVisible && themeSettings.commentsEnabled,
+            isLyricsSheetOpen = lyricsSheetVisible,
+            isQueueSheetOpen = queueSheetVisible,
+            isSoundCapsuleOverlayOpen = soundCapsuleOverlayVisible,
+            isRewindOverlayOpen = rewindOverlayVisible,
+            isCreateSheetOpen = createSheetVisible,
+            isSettingsOverlayOpen = settingsOverlayVisible,
+            isNowPlayingExpanded = nowPlayingExpanded,
+            hasOnlineCollectionOpen = discoverState.browsingCollection != null,
+            hasActiveDetailOpen = activeDetail != null,
+        ),
+    )
+
+    BackHandler(enabled = pendingBackAction != BackNavigationAction.AllowSystemExit) {
+        when (pendingBackAction) {
+            BackNavigationAction.ExitTvPreview -> tvPreviewMode = false
+            BackNavigationAction.DismissProfileDialog -> profileDialogVisible = false
+            BackNavigationAction.DismissThemeDialog -> themeDialogVisible = false
+            BackNavigationAction.DismissAddToPlaylistDialog -> pendingAddToPlaylistTrack = null
+            BackNavigationAction.DismissShazamDialog -> extensionsViewModel.closeShazamDialog()
+            BackNavigationAction.DismissTrackOptionsSheet -> activeTrackOptions = null
+            BackNavigationAction.DismissSettingsAssistant -> settingsAssistantVisible = false
+            BackNavigationAction.DismissAudioOutputSheet -> audioOutputSheetVisible = false
+            BackNavigationAction.DismissSleepTimerSheet -> sleepTimerSheetVisible = false
+            BackNavigationAction.DismissCommentsSheet -> commentsSheetVisible = false
+            BackNavigationAction.DismissLyricsSheet -> lyricsSheetVisible = false
+            BackNavigationAction.DismissQueueSheet -> queueSheetVisible = false
+            BackNavigationAction.DismissSoundCapsuleOverlay -> soundCapsuleOverlayVisible = false
+            BackNavigationAction.DismissRewindOverlay -> rewindOverlayVisible = false
+            BackNavigationAction.DismissCreateSheet -> createSheetVisible = false
+            BackNavigationAction.DismissSettingsOverlay -> settingsOverlayVisible = false
+            BackNavigationAction.CollapseNowPlaying -> nowPlayingExpanded = false
+            BackNavigationAction.CloseOnlineCollection -> discoverViewModel.closeOnlineCollection()
+            BackNavigationAction.CloseDetailScreen -> activeDetail = null
+            BackNavigationAction.NavigateToHome -> {
+                activeDetail = null
+                if (discoverState.browsingCollection != null) {
+                    discoverViewModel.closeOnlineCollection()
+                }
+                selectedTab = CubicTab.HOME
+            }
+            BackNavigationAction.AllowSystemExit -> Unit
+        }
     }
 
     val requestPermissionsAction: () -> Unit = {
