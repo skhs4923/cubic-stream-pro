@@ -10,8 +10,10 @@ package com.cubicmusic.extensions
  */
 enum class LyricsProviderId {
     LRCLIB,
-    YOUTUBE_TIMEDTEXT,
     SIMPMUSIC,
+    YOUTUBE_MUSIC,
+    YOUTUBE_TIMEDTEXT,
+    LYRICS_OVH,
     LOCAL_EMBEDDED,
 }
 
@@ -19,6 +21,7 @@ data class WordTiming(
     val text: String,
     val startMs: Long,
     val endMs: Long,
+    val romanizedText: String? = null,
 )
 
 data class LyricsLine(
@@ -36,6 +39,7 @@ data class LyricsResult(
     val isSynced: Boolean,
     val hasWordTiming: Boolean,
     val lines: List<LyricsLine>,
+    val isSyntheticSync: Boolean = false,
 )
 
 data class CanvasAsset(

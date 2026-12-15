@@ -12,7 +12,11 @@ import com.cubicmusic.extensions.shazam.ShazamRecognitionEngine
 import com.cubicmusic.innertube.InnertubeConfig
 import com.cubicmusic.innertube.InnertubeHttpClient
 import com.example.data.LocalAudioScanner
+import com.example.data.TrackPreferencesRepository
 import com.example.data.backup.CubicBackupManager
+import com.example.data.cloud.CloudFirebaseBootstrap
+import com.example.data.cloud.CloudFirebaseHandles
+import com.example.data.cloud.CloudSyncRepository
 import com.example.data.db.CubicMusicDatabase
 import com.example.data.repository.CubicLibraryRepository
 import com.example.data.repository.InnertubeRepository
@@ -80,6 +84,15 @@ class CubicMusicApplication : Application() {
     lateinit var themePreferencesRepository: ThemePreferencesRepository
         private set
 
+    lateinit var trackPreferencesRepository: TrackPreferencesRepository
+        private set
+
+    var cloudFirebaseHandles: CloudFirebaseHandles? = null
+        private set
+
+    lateinit var cloudSyncRepository: CloudSyncRepository
+        private set
+
     override fun onCreate() {
         super.onCreate()
         if (BuildConfig.DEBUG) {
@@ -113,6 +126,19 @@ class CubicMusicApplication : Application() {
         shazamEngine = ShazamRecognitionEngine()
         discordRpcClient = DiscordRpcClient()
         themePreferencesRepository = ThemePreferencesRepository(applicationContext)
+        trackPreferencesRepository = TrackPreferencesRepository(applicationContext)
+        cloudFirebaseHandles = CloudFirebaseBootstrap.initialize(applicationContext)
+        cloudSyncRepository = CloudSyncRepository(
+            context = applicationContext,
+            handles = cloudFirebaseHandles,
+            database = database,
+            trackPrefs = trackPreferencesRepository,
+            dspPrefs = dspPreferencesRepository,
+            storagePrefs = offlineAndCachePreferences,
+        )
+        libraryRepository.onHistoryEventRecorded = { track, listenedMs, playedAtMs ->
+            cloudSyncRepository.pushHistoryEvent(track, listenedMs, playedAtMs)
+        }
 
         YouTubeIFrameFallbackBridge.onEmbedRestrictedResolver = { track, triedIds ->
             innertubeHttpClient.findEmbeddableAlternateVideoId(
@@ -127,7 +153,7 @@ class CubicMusicApplication : Application() {
             }
         }
 
-        Timber.i("CubicMusicApplication initialized (Room v2 + Innertube + Media3 + Extensions + Theme)")
+        Timber.i("CubicMusicApplication initialized (Room v3 + Innertube + Media3 + Extensions + Theme + CloudSync)")
     }
 
     private fun createPlaybackNotificationChannel() {

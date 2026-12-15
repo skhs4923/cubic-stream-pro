@@ -64,10 +64,16 @@ class VisualizerHelper(
             return
         }
 
-        if (!isVisualizerEffectAvailable()) {
+        val effectSupported = isVisualizerEffectAvailable()
+        if (effectSupported == false) {
             hardwareUnsupported = true
             _isHardwareActive.value = false
             Timber.d("AudioFlinger does not expose Visualizer effect; using reactive visual engine")
+            return
+        }
+        if (effectSupported == null) {
+            // Transient AudioEffect query failure — retry on next attach instead of permanently disabling
+            _isHardwareActive.value = false
             return
         }
 
@@ -105,8 +111,8 @@ class VisualizerHelper(
             _isHardwareActive.value = true
             Timber.d("VisualizerHelper attached to audioSessionId=%d", audioSessionId)
         } catch (t: Throwable) {
-            hardwareUnsupported = true
-            Timber.d(t, "Hardware Visualizer unavailable for session %d; using reactive visual engine", audioSessionId)
+            // Do not permanently disable hardware capture on transient session/state exceptions
+            Timber.d(t, "Hardware Visualizer temporarily unavailable for session %d; using reactive visual engine", audioSessionId)
             release()
         }
     }
@@ -122,11 +128,11 @@ class VisualizerHelper(
         _bands.value = FloatArray(bandCount) { 0.08f }
     }
 
-    private fun isVisualizerEffectAvailable(): Boolean {
+    private fun isVisualizerEffectAvailable(): Boolean? {
         return runCatching {
-            val effects = AudioEffect.queryEffects() ?: return false
+            val effects = AudioEffect.queryEffects() ?: return null
             effects.any { it.type == VISUALIZER_EFFECT_UUID }
-        }.getOrDefault(false)
+        }.getOrNull()
     }
 
     companion object {

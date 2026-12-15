@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,17 +24,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HeadsetMic
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Widgets
@@ -43,43 +58,75 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cubicmusic.extensions.discord.DiscordConnectionState
 import com.example.R
+import com.example.data.AudioTrack
+import com.example.data.cloud.CloudSyncState
+import com.example.data.cloud.CloudSyncStatus
 import com.example.playback.DspSettings
 import com.example.playback.EngineStorageSettings
+import com.example.playback.EqualizerPreset
 import com.example.playback.PlaybackUiState
 import com.example.system.ReleaseCheckState
 import com.example.ui.StorageOverviewState
+import com.example.ui.components.BulkLikeProgress
+import com.example.ui.components.HeartPlusActionButton
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.PlayerSurfaceStyle
 import com.example.ui.theme.ThemeSettings
 import com.example.ui.theme.VisualizerStyle
+import com.example.widget.CubicMusicWidgetProvider
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 @Composable
 fun QueueScreen(
     playbackState: PlaybackUiState,
+    resolvingMediaId: String? = null,
+    favoriteMediaIds: Set<String> = emptySet(),
+    bulkLikeProgress: BulkLikeProgress? = null,
+    onBulkLikeTracks: (List<AudioTrack>) -> Unit = {},
+    onToggleAutoplay: () -> Unit = {},
     onJumpToIndex: (Int) -> Unit,
+    onMoveItem: (Int, Int) -> Unit = { _, _ -> },
     onRemoveAt: (Int) -> Unit,
     onClearQueue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val queue = playbackState.queue
+    val keyedQueue = remember(queue) {
+        val counts = mutableMapOf<String, Int>()
+        queue.map { item ->
+            val occ = (counts[item.mediaId] ?: 0) + 1
+            counts[item.mediaId] = occ
+            "${item.mediaId}#$occ" to item
+        }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -89,30 +136,102 @@ fun QueueScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "queue_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.nav_queue),
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                    )
-                    Text(
-                        text = "${queue.size} songs",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.nav_queue),
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "${queue.size} songs",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (playbackState.smartShuffleEnabled) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.smart_shuffle_label),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                    if (queue.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            HeartPlusActionButton(
+                                tracks = queue,
+                                favoriteMediaIds = favoriteMediaIds,
+                                bulkLikeProgress = bulkLikeProgress,
+                                onConfirmBulkLike = onBulkLikeTracks,
+                                compact = true,
+                                testTag = "queue_screen_heart_plus_button",
+                            )
+                            TextButton(
+                                onClick = onClearQueue,
+                                modifier = Modifier.testTag("clear_queue_button"),
+                            ) {
+                                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Clear")
+                            }
+                        }
+                    }
                 }
-                if (queue.isNotEmpty()) {
-                    TextButton(
-                        onClick = onClearQueue,
-                        modifier = Modifier.testTag("clear_queue_button"),
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Clear")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AllInclusive,
+                                contentDescription = null,
+                                tint = if (playbackState.autoplayEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.autoplay_title),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            )
+                        }
+                        Switch(
+                            checked = playbackState.autoplayEnabled,
+                            onCheckedChange = { onToggleAutoplay() },
+                            modifier = Modifier.testTag("queue_screen_autoplay_switch"),
+                        )
                     }
                 }
             }
@@ -150,10 +269,11 @@ fun QueueScreen(
             }
         } else {
             itemsIndexed(
-                items = queue,
-                key = { idx, item -> "${idx}_${item.mediaId}" },
-            ) { index, track ->
+                items = keyedQueue,
+                key = { _, (stableKey, _) -> stableKey },
+            ) { index, (_, track) ->
                 val isCurrent = index == playbackState.currentIndex
+                val isResolving = track.mediaId == resolvingMediaId
                 Surface(
                     color = if (isCurrent) {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
@@ -195,13 +315,53 @@ fun QueueScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (isCurrent) {
+                        if (isResolving) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .size(18.dp),
+                            )
+                        } else if (isCurrent) {
                             Icon(
                                 imageVector = Icons.Rounded.GraphicEq,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(end = 6.dp),
                             )
+                        }
+                        if (queue.size > 1) {
+                            IconButton(
+                                onClick = { onMoveItem(index, index - 1) },
+                                enabled = index > 0,
+                                modifier = Modifier.testTag("queue_move_up_$index"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                    contentDescription = "Move up",
+                                    tint = if (index > 0) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                    },
+                                )
+                            }
+                            IconButton(
+                                onClick = { onMoveItem(index, index + 1) },
+                                enabled = index < queue.lastIndex,
+                                modifier = Modifier.testTag("queue_move_down_$index"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Move down",
+                                    tint = if (index < queue.lastIndex) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                    },
+                                )
+                            }
                         }
                         IconButton(
                             onClick = { onRemoveAt(index) },
@@ -243,14 +403,32 @@ fun AudioEngineDspScreen(
     onClearPlaybackCache: () -> Unit,
     onVerifyDownloads: () -> Unit,
     onOpenSettingsAssistant: () -> Unit = {},
+    onOpenSoundCapsule: () -> Unit = {},
     onEnterTvMode: () -> Unit = {},
     onCheckUpdates: () -> Unit = {},
     onOpenReleaseUrl: (String) -> Unit = {},
+    discordConnectionState: DiscordConnectionState = DiscordConnectionState.Disconnected,
+    onConnectDiscord: (String, String?) -> Unit = { _, _ -> },
+    onDisconnectDiscord: () -> Unit = {},
+    cloudSyncState: CloudSyncState = CloudSyncState(),
+    onGoogleSignIn: () -> Unit = {},
+    onCloudSignOut: () -> Unit = {},
+    onCloudSyncNow: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val dsp = playbackState.dspSettings
     val sleepPresets = listOf(0 to "Off", 5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
     val cachePresetsMb = listOf(128, 256, 512, 1024, 2048)
+    var selectedSleepPresetMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
+    var discordTokenInput by rememberSaveable { mutableStateOf("") }
+    var discordAppIdInput by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(playbackState.isSleepTimerActive, playbackState.sleepTimerEndOfTrack) {
+        if (!playbackState.isSleepTimerActive || playbackState.sleepTimerEndOfTrack) {
+            selectedSleepPresetMinutes = null
+        }
+    }
 
     Column(
         modifier = modifier
@@ -277,6 +455,220 @@ fun AudioEngineDspScreen(
                     imageVector = Icons.Rounded.AutoFixHigh,
                     contentDescription = stringResource(R.string.settings_assistant_title),
                     tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+
+        // 0. CLOUD SYNC (Live Two-Way Sync with Music Stream Pro Web)
+        SettingsSectionLabel(text = stringResource(R.string.cloud_sync_title))
+        SettingsGroupCard {
+            val syncIcon = when (cloudSyncState.status) {
+                CloudSyncStatus.SYNCED -> Icons.Rounded.CloudDone
+                CloudSyncStatus.SYNCING, CloudSyncStatus.SIGNING_IN -> Icons.Rounded.CloudSync
+                else -> Icons.Rounded.CloudOff
+            }
+            val syncBadge = when (cloudSyncState.status) {
+                CloudSyncStatus.SYNCED -> stringResource(R.string.cloud_sync_status_live)
+                CloudSyncStatus.SYNCING -> stringResource(R.string.cloud_sync_status_syncing)
+                CloudSyncStatus.SIGNING_IN -> stringResource(R.string.cloud_sync_status_signing_in)
+                CloudSyncStatus.NOT_CONFIGURED -> stringResource(R.string.cloud_sync_status_setup)
+                CloudSyncStatus.ERROR -> "Sync error"
+                CloudSyncStatus.SIGNED_OUT -> stringResource(R.string.cloud_sync_status_signed_out)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_cloud_sync_card"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = syncIcon,
+                        contentDescription = null,
+                        tint = if (cloudSyncState.status == CloudSyncStatus.SYNCED) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Column {
+                        Text(
+                            text = if (cloudSyncState.isSignedIn) {
+                                cloudSyncState.displayName?.ifBlank { null }
+                                    ?: cloudSyncState.email
+                                    ?: "Signed in with Google"
+                            } else {
+                                stringResource(R.string.cloud_sync_title)
+                            },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        )
+                        Text(
+                            text = if (cloudSyncState.isSignedIn) {
+                                "${cloudSyncState.email.orEmpty()} • $syncBadge".trim(' ', '•')
+                            } else {
+                                stringResource(R.string.cloud_sync_subtitle)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Surface(
+                    color = if (cloudSyncState.status == CloudSyncStatus.SYNCED) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text(
+                        text = syncBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (cloudSyncState.status == CloudSyncStatus.SYNCED) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            if (cloudSyncState.isSignedIn) {
+                val statsLine = buildString {
+                    append("${cloudSyncState.syncedPlaylistsCount} playlists • ")
+                    append("${cloudSyncState.syncedLikedCount} liked • ")
+                    append("${cloudSyncState.syncedFoldersCount} folders")
+                    cloudSyncState.lastSyncedAtMs?.let { ts ->
+                        val fmt = java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
+                        append(" • Last synced ${fmt.format(java.util.Date(ts))}")
+                    }
+                }
+                Text(
+                    text = statsLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (!cloudSyncState.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = cloudSyncState.errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else if (!cloudSyncState.statusMessage.isNullOrBlank() && !cloudSyncState.isSignedIn) {
+                Text(
+                    text = cloudSyncState.statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (cloudSyncState.isSignedIn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onCloudSyncNow,
+                        enabled = cloudSyncState.status != CloudSyncStatus.SYNCING,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_cloud_sync_now_button"),
+                    ) {
+                        if (cloudSyncState.status == CloudSyncStatus.SYNCING) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.cloud_sync_now))
+                    }
+                    OutlinedButton(
+                        onClick = onCloudSignOut,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("settings_cloud_sign_out_button"),
+                    ) {
+                        Text(stringResource(R.string.cloud_sync_sign_out))
+                    }
+                }
+            } else {
+                Button(
+                    onClick = onGoogleSignIn,
+                    enabled = cloudSyncState.status != CloudSyncStatus.SIGNING_IN,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_cloud_google_sign_in_button"),
+                ) {
+                    if (cloudSyncState.status == CloudSyncStatus.SIGNING_IN) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(stringResource(R.string.cloud_sync_sign_in_google))
+                }
+            }
+        }
+
+        // Quick Profile Highlight: Monthly Sound Capsule
+        SettingsGroupCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenSoundCapsule)
+                    .padding(vertical = 4.dp)
+                    .testTag("settings_sound_capsule_row"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoGraph,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.sound_capsule_title),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        )
+                        Text(
+                            text = stringResource(R.string.sound_capsule_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -413,15 +805,41 @@ fun AudioEngineDspScreen(
             DspSliderRow(
                 title = stringResource(R.string.dsp_speed),
                 valueLabel = String.format(Locale.US, "%.2fx", dsp.playbackSpeed),
-                value = dsp.playbackSpeed,
-                valueRange = 0.5f..2.0f,
-                steps = 29,
+                value = dsp.playbackSpeed.coerceIn(DspSettings.MIN_SPEED, DspSettings.MAX_SPEED),
+                valueRange = DspSettings.MIN_SPEED..DspSettings.MAX_SPEED,
+                steps = 49,
                 testTag = "dsp_speed_slider",
                 onValueChange = { raw ->
-                    val snapped = (raw * 20f).roundToInt() / 20f
+                    val snapped = ((raw * 20f).roundToInt() / 20f)
+                        .coerceIn(DspSettings.MIN_SPEED, DspSettings.MAX_SPEED)
                     onUpdateDsp(dsp.copy(playbackSpeed = snapped))
                 },
             )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.playback_speed_presets_title),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DspSettings.SPEED_PRESETS.forEach { preset ->
+                        val label = String.format(Locale.US, "%.1fx", preset)
+                        val isSelected = kotlin.math.abs(dsp.playbackSpeed - preset) < 0.03f
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onUpdateDsp(dsp.copy(playbackSpeed = preset)) },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("dsp_speed_preset_$label"),
+                        )
+                    }
+                }
+            }
 
             DspSliderRow(
                 title = stringResource(R.string.dsp_pitch),
@@ -453,6 +871,136 @@ fun AudioEngineDspScreen(
                 onCheckedChange = { onUpdateDsp(dsp.copy(volumeNormalizationEnabled = it)) },
                 testTag = "dsp_volume_norm_switch",
             )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            // 5-Band Hardware Equalizer + Presets + Bass Boost
+            val eqBands = dsp.normalizedEqBands
+            val bassPercent = ((dsp.clampedBassBoostStrength / 1000f) * 100f).roundToInt()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Equalizer,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.dsp_equalizer_title),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Text(
+                            text = stringResource(R.string.dsp_equalizer_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Switch(
+                    checked = dsp.equalizerEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateDsp(dsp.copy(equalizerEnabled = enabled))
+                    },
+                    modifier = Modifier.testTag("dsp_equalizer_switch"),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.dsp_eq_presets),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    EqualizerPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = dsp.equalizerPreset == preset,
+                            onClick = {
+                                if (preset == EqualizerPreset.CUSTOM) {
+                                    onUpdateDsp(
+                                        dsp.copy(
+                                            equalizerEnabled = true,
+                                            equalizerPreset = EqualizerPreset.CUSTOM,
+                                        ),
+                                    )
+                                } else {
+                                    onUpdateDsp(
+                                        dsp.copy(
+                                            equalizerEnabled = true,
+                                            equalizerPreset = preset,
+                                            eqBandLevelsDb = preset.bandLevelsDb,
+                                            bassBoostStrength = preset.defaultBassBoost,
+                                        ),
+                                    )
+                                }
+                            },
+                            label = { Text(preset.label) },
+                            modifier = Modifier.testTag("eq_preset_${preset.name.lowercase(Locale.US)}"),
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                EqualizerPreset.BAND_LABELS.forEachIndexed { bandIdx, freqLabel ->
+                    val bandDb = eqBands[bandIdx]
+                    val signPrefix = if (bandDb > 0.05f) "+" else ""
+                    DspSliderRow(
+                        title = freqLabel,
+                        valueLabel = String.format(Locale.US, "%s%.1f dB", signPrefix, bandDb),
+                        value = bandDb,
+                        valueRange = -12f..12f,
+                        steps = 47,
+                        testTag = "eq_band_slider_$bandIdx",
+                        onValueChange = { raw ->
+                            val snapped = (raw * 2f).roundToInt() / 2f
+                            val updatedBands = eqBands.toMutableList().apply {
+                                this[bandIdx] = snapped.coerceIn(-12f, 12f)
+                            }
+                            onUpdateDsp(
+                                dsp.copy(
+                                    equalizerEnabled = true,
+                                    equalizerPreset = EqualizerPreset.CUSTOM,
+                                    eqBandLevelsDb = updatedBands,
+                                ),
+                            )
+                        },
+                    )
+                }
+
+                DspSliderRow(
+                    title = stringResource(R.string.dsp_bass_boost),
+                    valueLabel = "$bassPercent%",
+                    value = dsp.clampedBassBoostStrength.toFloat(),
+                    valueRange = 0f..1000f,
+                    steps = 19,
+                    testTag = "dsp_bass_boost_slider",
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(0, 1000)
+                        onUpdateDsp(
+                            dsp.copy(
+                                equalizerEnabled = if (snapped > 0) true else dsp.equalizerEnabled,
+                                bassBoostStrength = snapped,
+                            ),
+                        )
+                    },
+                )
+            }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
@@ -499,23 +1047,46 @@ fun AudioEngineDspScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val remainingCeilMins = playbackState.sleepTimerRemainingMs?.let {
+                        ceil(it / 60_000.0).toInt().coerceAtLeast(1)
+                    }
+                    val activePresetMinutes = when {
+                        !playbackState.isSleepTimerActive || playbackState.sleepTimerEndOfTrack -> null
+                        selectedSleepPresetMinutes != null -> selectedSleepPresetMinutes
+                        remainingCeilMins != null -> sleepPresets.map { it.first }.firstOrNull { it > 0 && it == remainingCeilMins }
+                        else -> null
+                    }
                     sleepPresets.forEach { (mins, label) ->
-                        val isOffSelected = mins == 0 && !playbackState.isSleepTimerActive
+                        val isSelected = if (mins == 0) {
+                            !playbackState.isSleepTimerActive
+                        } else {
+                            playbackState.isSleepTimerActive &&
+                                !playbackState.sleepTimerEndOfTrack &&
+                                activePresetMinutes == mins
+                        }
                         FilterChip(
-                            selected = isOffSelected,
-                            onClick = { onSelectSleepTimer(mins) },
+                            selected = isSelected,
+                            onClick = {
+                                selectedSleepPresetMinutes = if (mins > 0) mins else null
+                                onSelectSleepTimer(mins)
+                            },
                             label = { Text(label) },
                             modifier = Modifier.testTag("sleep_timer_chip_$mins"),
                         )
                     }
                     FilterChip(
                         selected = playbackState.sleepTimerEndOfTrack,
-                        onClick = onSelectSleepTimerEndOfTrack,
+                        onClick = {
+                            selectedSleepPresetMinutes = null
+                            onSelectSleepTimerEndOfTrack()
+                        },
                         label = { Text(stringResource(R.string.sleep_timer_end_of_track)) },
                         modifier = Modifier.testTag("sleep_timer_chip_end_of_track"),
                     )
                     FilterChip(
-                        selected = false,
+                        selected = playbackState.isSleepTimerActive &&
+                            !playbackState.sleepTimerEndOfTrack &&
+                            activePresetMinutes == null,
                         onClick = onOpenSleepTimerSheet,
                         label = { Text("Custom…") },
                         modifier = Modifier.testTag("sleep_timer_chip_custom"),
@@ -548,11 +1119,27 @@ fun AudioEngineDspScreen(
             )
 
             SettingsSwitchRow(
+                title = stringResource(R.string.data_saver_title),
+                subtitle = stringResource(R.string.data_saver_desc),
+                checked = storageSettings.dataSaverEnabled,
+                onCheckedChange = { onUpdateStorageSettings(storageSettings.copy(dataSaverEnabled = it)) },
+                testTag = "data_saver_switch",
+            )
+
+            SettingsSwitchRow(
                 title = "Video Mode",
                 subtitle = "Keep off for audio-only playback",
                 checked = storageSettings.videoModeEnabled,
                 onCheckedChange = { onUpdateStorageSettings(storageSettings.copy(videoModeEnabled = it)) },
                 testTag = "video_mode_switch",
+            )
+
+            SettingsSwitchRow(
+                title = stringResource(R.string.autoplay_title),
+                subtitle = stringResource(R.string.autoplay_desc),
+                checked = storageSettings.autoplayEnabled,
+                onCheckedChange = { onUpdateStorageSettings(storageSettings.copy(autoplayEnabled = it)) },
+                testTag = "autoplay_switch",
             )
 
             SettingsSwitchRow(
@@ -655,7 +1242,32 @@ fun AudioEngineDspScreen(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val appWidgetManager = AppWidgetManager.getInstance(context)
+                            if (appWidgetManager.isRequestPinAppWidgetSupported) {
+                                val provider = ComponentName(context, CubicMusicWidgetProvider::class.java)
+                                appWidgetManager.requestPinAppWidget(provider, null, null)
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Add the Music Stream Pro widget from your launcher's widget picker",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Add the Music Stream Pro widget from your launcher's widget picker",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                    .padding(vertical = 4.dp)
+                    .testTag("pin_home_widget_row"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -663,11 +1275,16 @@ fun AudioEngineDspScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Home Screen Widget", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Artwork and playback controls on your launcher",
+                        "Tap to pin artwork & playback controls to your home screen",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Text(
+                    text = "Pin",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
 
             FilledTonalButton(
@@ -680,6 +1297,94 @@ fun AudioEngineDspScreen(
                 Icon(Icons.Rounded.Tv, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.tv_mode_title))
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            // Discord Rich Presence
+            val isDiscordActive = discordConnectionState is DiscordConnectionState.Ready ||
+                discordConnectionState is DiscordConnectionState.Connecting ||
+                discordConnectionState is DiscordConnectionState.Reconnecting
+            val discordStatusText = when (discordConnectionState) {
+                is DiscordConnectionState.Disconnected -> "Disconnected"
+                is DiscordConnectionState.Connecting -> "Connecting to Discord Gateway…"
+                is DiscordConnectionState.Ready -> "Connected • Broadcasting Listening status"
+                is DiscordConnectionState.Reconnecting -> "Reconnecting (attempt ${discordConnectionState.attempt})…"
+                is DiscordConnectionState.Error -> "Error: ${discordConnectionState.message}"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.HeadsetMic,
+                    contentDescription = null,
+                    tint = if (discordConnectionState is DiscordConnectionState.Ready) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Discord Rich Presence", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = discordStatusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (discordConnectionState) {
+                            is DiscordConnectionState.Ready -> MaterialTheme.colorScheme.primary
+                            is DiscordConnectionState.Error -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+
+            if (!isDiscordActive) {
+                OutlinedTextField(
+                    value = discordTokenInput,
+                    onValueChange = { discordTokenInput = it },
+                    label = { Text("Discord Token") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("discord_token_input"),
+                )
+                OutlinedTextField(
+                    value = discordAppIdInput,
+                    onValueChange = { discordAppIdInput = it },
+                    label = { Text("Application ID (optional)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("discord_app_id_input"),
+                )
+                FilledTonalButton(
+                    onClick = {
+                        val token = discordTokenInput.trim()
+                        if (token.isNotEmpty()) {
+                            onConnectDiscord(token, discordAppIdInput.trim().ifBlank { null })
+                        }
+                    },
+                    enabled = discordTokenInput.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("discord_connect_button"),
+                ) {
+                    Text("Connect Discord RPC")
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onDisconnectDiscord,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("discord_disconnect_button"),
+                ) {
+                    Text("Disconnect Discord RPC")
+                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))

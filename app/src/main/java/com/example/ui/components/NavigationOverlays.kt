@@ -30,17 +30,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,21 +68,41 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.cloud.CloudSyncState
+import com.example.data.cloud.CloudSyncStatus
 
 @Composable
 fun CreateActionSheet(
     visible: Boolean,
     onDismiss: () -> Unit,
     onCreatePlaylist: (String) -> Unit,
+    onCreatePlaylistFolder: (String) -> Unit = {},
     onImportCsv: () -> Unit,
+    onImportPlaylistFile: () -> Unit = {},
     onImportLocalAudio: () -> Unit,
     onOpenRewind: () -> Unit,
+    onOpenSoundCapsule: () -> Unit = {},
     onExportBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
 ) {
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
     var playlistNameDraft by remember { mutableStateOf("") }
+
+    if (showCreateFolderDialog) {
+        PlaylistFolderNameDialog(
+            title = stringResource(R.string.action_new_playlist_folder),
+            confirmLabel = "Create",
+            onDismiss = { showCreateFolderDialog = false },
+            onConfirm = { name ->
+                onCreatePlaylistFolder(name)
+                showCreateFolderDialog = false
+                onDismiss()
+            },
+        )
+    }
 
     if (showCreatePlaylistDialog) {
         AlertDialog(
@@ -184,6 +213,14 @@ fun CreateActionSheet(
                         testTag = "create_sheet_new_playlist",
                     )
                     CreateSheetRow(
+                        icon = Icons.Rounded.CreateNewFolder,
+                        title = stringResource(R.string.action_new_playlist_folder),
+                        subtitle = "Group playlists together inside Your Library",
+                        accent = Color(0xFF60A5FA),
+                        onClick = { showCreateFolderDialog = true },
+                        testTag = "create_sheet_new_folder",
+                    )
+                    CreateSheetRow(
                         icon = Icons.Rounded.TableChart,
                         title = "Import CSV Playlist",
                         subtitle = "Match and import tracks from a CSV file",
@@ -193,6 +230,17 @@ fun CreateActionSheet(
                             onImportCsv()
                         },
                         testTag = "create_sheet_import_csv",
+                    )
+                    CreateSheetRow(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        title = stringResource(R.string.action_import_playlist_file),
+                        subtitle = "Import tracks from a standard .m3u, .m3u8, or .json playlist",
+                        accent = Color(0xFF1DB954),
+                        onClick = {
+                            onDismiss()
+                            onImportPlaylistFile()
+                        },
+                        testTag = "create_sheet_import_m3u_json",
                     )
                     CreateSheetRow(
                         icon = Icons.Rounded.FileUpload,
@@ -211,6 +259,17 @@ fun CreateActionSheet(
                         modifier = Modifier.padding(vertical = 6.dp),
                     )
 
+                    CreateSheetRow(
+                        icon = Icons.Rounded.AutoGraph,
+                        title = stringResource(R.string.sound_capsule_title),
+                        subtitle = stringResource(R.string.sound_capsule_subtitle),
+                        accent = Color(0xFF34D399),
+                        onClick = {
+                            onDismiss()
+                            onOpenSoundCapsule()
+                        },
+                        testTag = "create_sheet_sound_capsule",
+                    )
                     CreateSheetRow(
                         icon = Icons.Rounded.AutoAwesome,
                         title = stringResource(R.string.rewind_title),
@@ -349,3 +408,461 @@ fun SettingsOverlayScreen(
         }
     }
 }
+
+data class SpotifyNavDestination(
+    val id: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String,
+)
+
+/**
+ * 56dp Spotify-grade translucent top bar (#121212) with #1DB954 circular brand badge + black
+ * music icon + "Music Stream Pro" title on the left and a compact white "Sign in" / user avatar
+ * pill on the right.
+ */
+@Composable
+fun MusicStreamProTopBar(
+    userDisplayName: String?,
+    cloudSyncState: CloudSyncState = CloudSyncState(),
+    onBrandClick: () -> Unit,
+    onProfilePillClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val resolvedName = cloudSyncState.displayName?.takeIf { it.isNotBlank() }
+        ?: cloudSyncState.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
+        ?: userDisplayName?.takeIf { it.isNotBlank() }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(com.example.ui.theme.SpotifyCanvas.copy(alpha = 0.94f))
+            .statusBarsPadding()
+            .testTag("music_stream_pro_top_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onBrandClick)
+                    .padding(end = 8.dp, top = 4.dp, bottom = 4.dp)
+                    .testTag("top_bar_brand_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(com.example.ui.theme.SpotifyGreen),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.MusicNote,
+                        contentDescription = stringResource(R.string.app_name),
+                        tint = Color.Black,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.3).sp,
+                    ),
+                    color = com.example.ui.theme.SpotifyTextPrimary,
+                    maxLines = 1,
+                )
+            }
+
+            if (resolvedName.isNullOrBlank()) {
+                Surface(
+                    color = Color.White,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onProfilePillClick)
+                        .testTag("top_bar_sign_in_pill"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (cloudSyncState.status == CloudSyncStatus.SIGNING_IN) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = Color.Black,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Text(
+                            text = if (cloudSyncState.status == CloudSyncStatus.SIGNING_IN) {
+                                stringResource(R.string.cloud_sync_status_signing_in)
+                            } else {
+                                stringResource(R.string.action_sign_in)
+                            },
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = Color.Black,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                val initial = resolvedName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "M"
+                Surface(
+                    color = com.example.ui.theme.SpotifySurfaceElevated,
+                    shape = CircleShape,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        if (cloudSyncState.isSignedIn) {
+                            com.example.ui.theme.SpotifyGreen.copy(alpha = 0.45f)
+                        } else {
+                            com.example.ui.theme.SpotifyHairlineBorder
+                        },
+                    ),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onProfilePillClick)
+                        .testTag("top_bar_user_avatar_pill"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 4.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(com.example.ui.theme.SpotifyGreen),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = initial,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                color = Color.Black,
+                            )
+                        }
+                        Text(
+                            text = resolvedName.trim().take(14),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                        if (cloudSyncState.isSignedIn) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (cloudSyncState.status == CloudSyncStatus.ERROR) {
+                                            Color(0xFFF59E0B)
+                                        } else {
+                                            com.example.ui.theme.SpotifyGreen
+                                        },
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(
+            color = com.example.ui.theme.SpotifyHairlineBorder,
+            thickness = 0.5.dp,
+        )
+    }
+}
+
+/**
+ * Clean 64dp Spotify Bottom Navigation Bar (#121212, hairline top border, 5 tabs) that respects
+ * WindowInsets.navigationBars so system gesture bars never overlap icons or labels.
+ */
+@Composable
+fun SpotifyBottomNavBar(
+    destinations: List<SpotifyNavDestination>,
+    selectedId: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(com.example.ui.theme.SpotifyCanvas)
+            .testTag("spotify_bottom_nav_bar"),
+    ) {
+        HorizontalDivider(
+            color = com.example.ui.theme.SpotifyHairlineBorder,
+            thickness = 0.75.dp,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(64.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            destinations.forEach { dest ->
+                val isSelected = dest.id == selectedId
+                val tint = if (isSelected) com.example.ui.theme.SpotifyTextPrimary else com.example.ui.theme.SpotifyTextMuted
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelect(dest.id) }
+                        .testTag(dest.testTag),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isSelected) dest.selectedIcon else dest.unselectedIcon,
+                        contentDescription = dest.label,
+                        tint = if (isSelected) com.example.ui.theme.SpotifyGreen else com.example.ui.theme.SpotifyTextSecondary,
+                        modifier = Modifier.size(23.dp),
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = dest.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                        color = tint,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProfileSignInDialog(
+    currentName: String?,
+    cloudSyncState: CloudSyncState = CloudSyncState(),
+    onDismiss: () -> Unit,
+    onGoogleSignIn: () -> Unit = {},
+    onCloudSignOut: () -> Unit = {},
+    onCloudSyncNow: () -> Unit = {},
+    onSaveProfileName: (String?) -> Unit,
+    onOpenSettingsTab: () -> Unit,
+) {
+    var draftName by remember(currentName) { mutableStateOf(currentName.orEmpty()) }
+    val statusBadgeText = when (cloudSyncState.status) {
+        CloudSyncStatus.SYNCED -> stringResource(R.string.cloud_sync_status_live)
+        CloudSyncStatus.SYNCING -> stringResource(R.string.cloud_sync_status_syncing)
+        CloudSyncStatus.SIGNING_IN -> stringResource(R.string.cloud_sync_status_signing_in)
+        CloudSyncStatus.NOT_CONFIGURED -> stringResource(R.string.cloud_sync_status_setup)
+        CloudSyncStatus.ERROR -> "Sync error"
+        CloudSyncStatus.SIGNED_OUT -> stringResource(R.string.cloud_sync_status_signed_out)
+    }
+    val statusIcon = when (cloudSyncState.status) {
+        CloudSyncStatus.SYNCED -> Icons.Rounded.CloudDone
+        CloudSyncStatus.SYNCING, CloudSyncStatus.SIGNING_IN -> Icons.Rounded.CloudSync
+        else -> Icons.Rounded.CloudOff
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = com.example.ui.theme.SpotifySurfaceCard,
+        title = {
+            Text(
+                text = if (cloudSyncState.isSignedIn) {
+                    "Music Stream Pro Cloud"
+                } else {
+                    "Sign in to Music Stream Pro"
+                },
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    color = com.example.ui.theme.SpotifySurfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = statusIcon,
+                                contentDescription = null,
+                                tint = if (cloudSyncState.status == CloudSyncStatus.SYNCED) {
+                                    com.example.ui.theme.SpotifyGreen
+                                } else {
+                                    com.example.ui.theme.SpotifyTextSecondary
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (cloudSyncState.isSignedIn) {
+                                        cloudSyncState.displayName?.ifBlank { null }
+                                            ?: cloudSyncState.email
+                                            ?: "Signed in"
+                                    } else {
+                                        stringResource(R.string.cloud_sync_title)
+                                    },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = if (cloudSyncState.isSignedIn && !cloudSyncState.email.isNullOrBlank()) {
+                                        "${cloudSyncState.email} • $statusBadgeText"
+                                    } else {
+                                        statusBadgeText
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = com.example.ui.theme.SpotifyTextSecondary,
+                                )
+                            }
+                        }
+
+                        if (!cloudSyncState.errorMessage.isNullOrBlank()) {
+                            Text(
+                                text = cloudSyncState.errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFCA5A5),
+                            )
+                        } else if (!cloudSyncState.statusMessage.isNullOrBlank()) {
+                            Text(
+                                text = cloudSyncState.statusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = com.example.ui.theme.SpotifyTextSecondary,
+                            )
+                        }
+
+                        if (cloudSyncState.isSignedIn) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = onCloudSyncNow,
+                                    enabled = cloudSyncState.status != CloudSyncStatus.SYNCING,
+                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                        containerColor = com.example.ui.theme.SpotifyGreen,
+                                        contentColor = Color.Black,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("profile_dialog_sync_now_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.cloud_sync_now), fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = onCloudSignOut,
+                                    modifier = Modifier.testTag("profile_dialog_cloud_sign_out_button"),
+                                ) {
+                                    Text(stringResource(R.string.cloud_sync_sign_out))
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = onGoogleSignIn,
+                                enabled = cloudSyncState.status != CloudSyncStatus.SIGNING_IN,
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = Color.White,
+                                    contentColor = Color.Black,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_dialog_google_sign_in_button"),
+                            ) {
+                                if (cloudSyncState.status == CloudSyncStatus.SIGNING_IN) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = Color.Black,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Text(
+                                    text = stringResource(R.string.cloud_sync_sign_in_google),
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!cloudSyncState.isSignedIn) {
+                    OutlinedTextField(
+                        value = draftName,
+                        onValueChange = { draftName = it },
+                        label = { Text("Local display name (optional)") },
+                        placeholder = { Text("e.g. Alex") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_display_name_input"),
+                    )
+                }
+
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenSettingsTab()
+                    },
+                    modifier = Modifier.testTag("profile_dialog_open_settings"),
+                ) {
+                    Text("Cloud Sync, Audio Engine & Theme Settings")
+                }
+            }
+        },
+        confirmButton = {
+            if (!cloudSyncState.isSignedIn) {
+                Button(
+                    onClick = {
+                        onSaveProfileName(draftName.trim().ifBlank { null })
+                        onDismiss()
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = com.example.ui.theme.SpotifyGreen,
+                        contentColor = Color.Black,
+                    ),
+                    modifier = Modifier.testTag("profile_dialog_save_button"),
+                ) {
+                    Text("Save Local", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
+        },
+        dismissButton = {
+            if (!cloudSyncState.isSignedIn) {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        },
+    )
+}
+

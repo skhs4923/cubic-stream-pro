@@ -1,6 +1,9 @@
 package com.example.playback
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -9,16 +12,10 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cubicmusic.innertube.PoTokenAndSignatureEngine
 import com.example.data.AudioTrack
@@ -33,6 +30,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 enum class YouTubePlaybackMode {
@@ -52,6 +50,8 @@ data class YouTubeIFrameState(
     val durationMs: Long = 0L,
     val playbackRate: Float = 1.0f,
     val shuffleEnabled: Boolean = false,
+    val smartShuffleEnabled: Boolean = false,
+    val autoplayEnabled: Boolean = true,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
     val playbackMode: YouTubePlaybackMode = YouTubePlaybackMode.IFRAME_EMBED,
     val errorMessage: String? = null,
@@ -87,15 +87,25 @@ object YouTubeIFrameFallbackBridge {
     private var webViewRef: WeakReference<WebView>? = null
 
     @Volatile
+    private var retainedBackgroundWebView: WebView? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
     private var isPlayerReady: Boolean = false
 
     @Volatile
-    private var preferDirectWatchMode: Boolean = false
+    private var pendingAutoPlay: Boolean = false
+
+    internal val isPendingAutoPlayForTests: Boolean
+        get() = pendingAutoPlay
+
+    private val directWatchVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     @Volatile
     private var recoveryJob: Job? = null
 
-    private val triedEmbedIdsForCurrentTrack = mutableSetOf<String>()
+    private val triedEmbedIdsForCurrentTrack: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /**
      * Hook wired by [com.example.CubicMusicApplication] to find an alternate official YouTube
@@ -115,6 +125,22 @@ object YouTubeIFrameFallbackBridge {
      */
     @Volatile
     var onExternalTrackRequested: ((List<AudioTrack>, Int) -> Unit)? = null
+
+    /**
+     * Hook wired by [PlayerServiceModern] to check and consume an active End-of-Track sleep timer
+     * when a `ytiframe://` track finishes.
+     */
+    @Volatile
+    var onCheckSleepTimerEndOfTrack: (() -> Boolean)? = null
+
+    /**
+     * Hook wired by [PlayerServiceModern] to fetch related tracks for Endless Autoplay and Smart Shuffle.
+     */
+    @Volatile
+    var onAutoplayTracksNeeded: (suspend (AudioTrack, Set<String>) -> List<AudioTrack>)? = null
+
+    @Volatile
+    private var autoplayJob: Job? = null
 
     fun isYouTubeIFrameUri(uri: String): Boolean = uri.startsWith(SCHEME_PREFIX)
 
@@ -169,7 +195,7 @@ object YouTubeIFrameFallbackBridge {
         triedEmbedIdsForCurrentTrack.add(vid)
 
         val prev = _state.value
-        val mode = if (preferDirectWatchMode) {
+        val mode = if (vid in directWatchVideoIds) {
             YouTubePlaybackMode.DIRECT_WATCH
         } else {
             YouTubePlaybackMode.IFRAME_EMBED
@@ -194,14 +220,20 @@ object YouTubeIFrameFallbackBridge {
             durationMs = target.durationMs,
             playbackRate = prev.playbackRate,
             shuffleEnabled = prev.shuffleEnabled,
+            smartShuffleEnabled = prev.smartShuffleEnabled,
+            autoplayEnabled = prev.autoplayEnabled,
             repeatMode = prev.repeatMode,
             playbackMode = mode,
             errorMessage = null,
         )
+        pendingAutoPlay = true
         onTrackStartedCallback?.invoke(target)
+        keepAliveInBackground()
 
         if (mode == YouTubePlaybackMode.DIRECT_WATCH) {
             loadDirectWatchUrl(vid)
+        } else if (prev.isActive && prev.playbackMode == YouTubePlaybackMode.DIRECT_WATCH) {
+            loadIframePlayerHtml(vid)
         } else if (isPlayerReady) {
             evalJs("window.cubicLoadVideo('$vid', true);")
         }
@@ -262,6 +294,22 @@ object YouTubeIFrameFallbackBridge {
         }
     }
 
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val current = _state.value
+        if (!current.isActive || fromIndex == toIndex) return
+        if (fromIndex !in current.queue.indices || toIndex !in current.queue.indices) return
+        val mutable = current.queue.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        val newActiveIndex = when {
+            current.currentIndex == fromIndex -> toIndex
+            fromIndex < current.currentIndex && toIndex >= current.currentIndex -> current.currentIndex - 1
+            fromIndex > current.currentIndex && toIndex <= current.currentIndex -> current.currentIndex + 1
+            else -> current.currentIndex
+        }
+        _state.update { it.copy(queue = mutable, currentIndex = newActiveIndex) }
+    }
+
     fun jumpToQueueIndex(index: Int) {
         val current = _state.value
         if (index !in current.queue.indices) return
@@ -294,8 +342,51 @@ object YouTubeIFrameFallbackBridge {
         return true
     }
 
+    fun setAutoplayEnabled(enabled: Boolean) {
+        _state.update { it.copy(autoplayEnabled = enabled) }
+    }
+
     fun toggleShuffle() {
-        _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+        val current = _state.value
+        when {
+            !current.shuffleEnabled -> {
+                _state.update { it.copy(shuffleEnabled = true, smartShuffleEnabled = false) }
+            }
+            current.shuffleEnabled && !current.smartShuffleEnabled -> {
+                _state.update { it.copy(shuffleEnabled = true, smartShuffleEnabled = true) }
+                interleaveSmartShuffleTracks()
+            }
+            else -> {
+                _state.update { it.copy(shuffleEnabled = false, smartShuffleEnabled = false) }
+            }
+        }
+    }
+
+    private fun interleaveSmartShuffleTracks() {
+        val current = _state.value
+        val seed = current.track ?: return
+        val resolver = onAutoplayTracksNeeded ?: return
+        autoplayJob?.cancel()
+        autoplayJob = scope.launch {
+            val existingIds = _state.value.queue.mapTo(HashSet()) { it.mediaId }
+            val recs = runCatching { resolver.invoke(seed, existingIds) }
+                .getOrDefault(emptyList())
+                .filter { it.mediaId.isNotBlank() && it.mediaId !in existingIds }
+                .distinctBy { it.mediaId }
+                .take(5)
+            if (recs.isEmpty()) return@launch
+            _state.update { state ->
+                if (!state.isActive || !state.smartShuffleEnabled) return@update state
+                val mutable = state.queue.toMutableList()
+                var cursor = state.currentIndex.coerceAtLeast(0) + 2
+                recs.forEach { rec ->
+                    val insertAt = cursor.coerceAtMost(mutable.size)
+                    mutable.add(insertAt, rec)
+                    cursor = insertAt + 3
+                }
+                state.copy(queue = mutable)
+            }
+        }
     }
 
     fun cycleRepeatMode() {
@@ -310,10 +401,15 @@ object YouTubeIFrameFallbackBridge {
     }
 
     fun play() {
+        pendingAutoPlay = true
+        keepAliveInBackground()
+        _state.update { if (it.isActive) it.copy(isPlaying = true) else it }
         evalJs("if (window.cubicPlay) window.cubicPlay();")
     }
 
     fun pause() {
+        pendingAutoPlay = false
+        _state.update { if (it.isActive) it.copy(isPlaying = false, isBuffering = false) else it }
         evalJs("if (window.cubicPause) window.cubicPause();")
     }
 
@@ -327,8 +423,18 @@ object YouTubeIFrameFallbackBridge {
         _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
     }
 
+    fun seekBy(deltaMs: Long) {
+        val current = _state.value
+        val base = current.positionMs.coerceAtLeast(0L)
+        val duration = current.durationMs
+        val target = (base + deltaMs).let { candidate ->
+            if (duration > 0L) candidate.coerceIn(0L, duration) else candidate.coerceAtLeast(0L)
+        }
+        seekTo(target)
+    }
+
     fun setPlaybackRate(speed: Float) {
-        val clamped = speed.coerceIn(0.25f, 2.0f)
+        val clamped = speed.coerceIn(DspSettings.MIN_SPEED, DspSettings.MAX_SPEED)
         _state.update { it.copy(playbackRate = clamped) }
         evalJs("if (window.cubicSetRate) window.cubicSetRate($clamped);")
     }
@@ -339,6 +445,7 @@ object YouTubeIFrameFallbackBridge {
 
     fun stopAndDeactivate() {
         recoveryJob?.cancel()
+        pendingAutoPlay = false
         if (!_state.value.isActive) return
         evalJs("if (window.cubicStop) window.cubicStop();")
         isPlayerReady = false
@@ -346,25 +453,151 @@ object YouTubeIFrameFallbackBridge {
     }
 
     internal fun resetSessionModeForTests() {
-        preferDirectWatchMode = false
+        directWatchVideoIds.clear()
+        triedEmbedIdsForCurrentTrack.clear()
         isPlayerReady = false
+        pendingAutoPlay = false
     }
 
     internal fun attachWebView(webView: WebView) {
         webViewRef = WeakReference(webView)
     }
 
+    /**
+     * Keeps the active fallback WebView and its JS/audio timers awake while the app is
+     * backgrounded or the screen turns off.
+     */
+    fun keepAliveInBackground() {
+        val wv = retainedBackgroundWebView ?: webViewRef?.get() ?: return
+        val resumeTask = Runnable {
+            runCatching {
+                wv.onResume()
+                wv.resumeTimers()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            resumeTask.run()
+        } else {
+            mainHandler.post(resumeTask)
+        }
+    }
+
+    /**
+     * Hosts and retains the fallback WebView on [Context.getApplicationContext] so closing,
+     * pausing, or rotating [com.example.MainActivity] NEVER tears down background YouTube playback.
+     * Destroyed exclusively in [PlayerServiceModern.onDestroy].
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    fun ensureBackgroundWebView(context: Context) {
+        val appContext = context.applicationContext
+        val existing = retainedBackgroundWebView ?: webViewRef?.get()
+        if (existing != null) {
+            webViewRef = WeakReference(existing)
+            keepAliveInBackground()
+            return
+        }
+        val createTask = Runnable {
+            if (retainedBackgroundWebView != null) {
+                keepAliveInBackground()
+                return@Runnable
+            }
+            runCatching {
+                val appOrigin = "https://${appContext.packageName}"
+                val webView = WebView(appContext).apply {
+                    layoutParams = ViewGroup.LayoutParams(240, 240)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    settings.cacheMode = WebSettings.LOAD_DEFAULT
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.userAgentString = CHROME_MOBILE_UA
+
+                    val self = this
+                    runCatching {
+                        CookieManager.getInstance().apply {
+                            setAcceptCookie(true)
+                            setAcceptThirdPartyCookies(self, true)
+                        }
+                    }
+
+                    webChromeClient = WebChromeClient()
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): Boolean {
+                            val url = request?.url?.toString().orEmpty()
+                            if (url.startsWith("intent:") || url.startsWith("vnd.youtube:") || url.startsWith("market:")) {
+                                return true
+                            }
+                            return !(url.startsWith("https://m.youtube.com") ||
+                                url.startsWith("https://www.youtube.com") ||
+                                url.startsWith("https://music.youtube.com") ||
+                                url.startsWith("https://consent.youtube.com") ||
+                                url.startsWith("https://accounts.google.com") ||
+                                url.startsWith(appOrigin))
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            if (view != null) {
+                                onDirectWatchPageFinished(view, url)
+                            }
+                        }
+                    }
+
+                    addJavascriptInterface(CubicYouTubeJsInterface(), "CubicBridge")
+                    measure(
+                        android.view.View.MeasureSpec.makeMeasureSpec(240, android.view.View.MeasureSpec.EXACTLY),
+                        android.view.View.MeasureSpec.makeMeasureSpec(240, android.view.View.MeasureSpec.EXACTLY),
+                    )
+                    layout(0, 0, 240, 240)
+                    onResume()
+                    resumeTimers()
+                }
+                retainedBackgroundWebView = webView
+                webViewRef = WeakReference(webView)
+
+                val current = _state.value
+                val vid = current.videoId
+                if (current.isActive && !vid.isNullOrBlank()) {
+                    if (current.playbackMode == YouTubePlaybackMode.DIRECT_WATCH) {
+                        loadDirectWatchUrl(vid)
+                    } else {
+                        loadIframePlayerHtml(vid)
+                    }
+                }
+            }.onFailure { err ->
+                Timber.e(err, "Failed to initialize applicationContext background WebView")
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            createTask.run()
+        } else {
+            mainHandler.post(createTask)
+        }
+    }
+
+    internal fun getRetainedWebViewForTests(): WebView? = retainedBackgroundWebView
+
     internal fun detachAndDestroyWebView() {
-        val wv = webViewRef?.get()
+        val wv = retainedBackgroundWebView ?: webViewRef?.get()
+        retainedBackgroundWebView = null
         webViewRef = null
         isPlayerReady = false
         if (wv != null) {
-            wv.post {
+            val destroyTask = Runnable {
                 runCatching {
                     wv.stopLoading()
                     wv.loadUrl("about:blank")
                     wv.destroy()
                 }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                destroyTask.run()
+            } else {
+                mainHandler.post(destroyTask)
             }
         }
     }
@@ -401,10 +634,16 @@ object YouTubeIFrameFallbackBridge {
             handleTrackEnded()
             return
         }
+        if (ytState == 1) {
+            pendingAutoPlay = false
+        } else if ((ytState == 5 || ytState == -1) && pendingAutoPlay && _state.value.isActive) {
+            keepAliveInBackground()
+            evalJs("if (window.cubicPlay) window.cubicPlay();")
+        }
         _state.update {
             it.copy(
                 isPlaying = ytState == 1,
-                isBuffering = ytState == 3 || ytState == -1,
+                isBuffering = ytState == 3 || ytState == -1 || (ytState == 5 && pendingAutoPlay),
                 errorMessage = if (ytState == 1) null else it.errorMessage,
             )
         }
@@ -435,13 +674,10 @@ object YouTubeIFrameFallbackBridge {
         val isEmbedRestriction = errorCode in setOf(101, 150, 152, 153)
         val hasAttachedWebView = webViewRef?.get() != null
         val shouldEscalateToDirectWatch = current.playbackMode == YouTubePlaybackMode.IFRAME_EMBED &&
-            activeVid != null &&
             (errorCode in setOf(152, 153) || (isEmbedRestriction && hasAttachedWebView))
 
         if (shouldEscalateToDirectWatch && activeVid != null) {
-            if (errorCode == 152 || errorCode == 153) {
-                preferDirectWatchMode = true
-            }
+            directWatchVideoIds.add(activeVid)
             switchToDirectWatchMode(activeVid, reason = "embed error $errorCode")
             return
         }
@@ -506,18 +742,75 @@ object YouTubeIFrameFallbackBridge {
         }
     }
 
+    private fun loadIframePlayerHtml(videoId: String) {
+        val safeId = sanitizeId(videoId)
+        val wv = webViewRef?.get() ?: return
+        isPlayerReady = false
+        wv.post {
+            runCatching {
+                val appOrigin = "https://${wv.context.packageName}"
+                wv.stopLoading()
+                wv.loadDataWithBaseURL(
+                    "$appOrigin/",
+                    buildIframePlayerHtml(safeId, appOrigin),
+                    "text/html",
+                    "UTF-8",
+                    null,
+                )
+            }.onFailure {
+                Timber.e(it, "Failed to reload IFrame player HTML for %s", safeId)
+            }
+        }
+    }
+
     private fun handleTrackEnded() {
         val current = _state.value
         if (!current.isActive) return
+        if (onCheckSleepTimerEndOfTrack?.invoke() == true) {
+            pendingAutoPlay = false
+            pause()
+            _state.update { it.copy(isPlaying = false, isBuffering = false) }
+            return
+        }
         if (current.repeatMode == RepeatModeState.ONE) {
+            pendingAutoPlay = true
             seekTo(0L)
             play()
             return
         }
         val nextIndex = computeNextIndex(current, userInitiated = false)
         if (nextIndex != null) {
+            pendingAutoPlay = true
+            keepAliveInBackground()
             playQueue(current.queue, startIndex = nextIndex)
+        } else if (current.autoplayEnabled && current.repeatMode == RepeatModeState.OFF && current.track != null) {
+            val seed = current.track
+            val resolver = onAutoplayTracksNeeded
+            if (resolver != null) {
+                pendingAutoPlay = true
+                autoplayJob?.cancel()
+                autoplayJob = scope.launch {
+                    val existingIds = current.queue.mapTo(HashSet()) { it.mediaId }
+                    val recs = runCatching { resolver.invoke(seed, existingIds) }
+                        .getOrDefault(emptyList())
+                        .filter { it.mediaId.isNotBlank() && it.mediaId !in existingIds }
+                        .distinctBy { it.mediaId }
+                        .take(8)
+                    if (recs.isNotEmpty()) {
+                        val updatedQueue = _state.value.queue + recs
+                        val startIdx = updatedQueue.size - recs.size
+                        playQueue(updatedQueue, startIndex = startIdx)
+                    } else {
+                        pendingAutoPlay = false
+                        _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                    }
+                }
+            } else {
+                pendingAutoPlay = false
+                _state.update { it.copy(isPlaying = false, isBuffering = false) }
+            }
         } else {
+            pendingAutoPlay = false
             _state.update { it.copy(isPlaying = false, isBuffering = false) }
         }
     }
@@ -591,7 +884,21 @@ object YouTubeIFrameFallbackBridge {
                 var player = null;
                 var pendingVideoId = '$safeId';
                 var lastLoadedId = null;
+                var pendingAutoPlay = true;
                 var pollTimer = null;
+                var autoPlayRetryTimer = null;
+
+                function scheduleAutoPlayKick() {
+                  if (autoPlayRetryTimer) clearTimeout(autoPlayRetryTimer);
+                  autoPlayRetryTimer = setTimeout(function() {
+                    if (pendingAutoPlay && player && typeof player.getPlayerState === 'function') {
+                      var st = player.getPlayerState();
+                      if (st !== 1) {
+                        try { player.unMute(); player.setVolume(100); player.playVideo(); } catch (err) {}
+                      }
+                    }
+                  }, 450);
+                }
 
                 function applyIframePolicy() {
                   var iframe = document.querySelector('iframe');
@@ -622,12 +929,25 @@ object YouTubeIFrameFallbackBridge {
                       onReady: function(e) {
                         applyIframePolicy();
                         lastLoadedId = pendingVideoId;
+                        pendingAutoPlay = true;
                         try { e.target.unMute(); e.target.setVolume(100); } catch (err) {}
                         CubicBridge.onReady();
-                        if (pendingVideoId) { e.target.playVideo(); }
+                        if (pendingVideoId) {
+                          e.target.playVideo();
+                          scheduleAutoPlayKick();
+                        }
                         startProgressPolling();
                       },
                       onStateChange: function(e) {
+                        if (e.data === 1) {
+                          pendingAutoPlay = false;
+                          if (autoPlayRetryTimer) { clearTimeout(autoPlayRetryTimer); autoPlayRetryTimer = null; }
+                        } else if (e.data === 0) {
+                          pendingAutoPlay = true;
+                        } else if ((e.data === 5 || e.data === -1) && pendingAutoPlay) {
+                          try { e.target.unMute(); e.target.playVideo(); } catch (err) {}
+                          scheduleAutoPlayKick();
+                        }
                         CubicBridge.onStateChange(e.data);
                       },
                       onError: function(e) {
@@ -652,6 +972,7 @@ object YouTubeIFrameFallbackBridge {
 
                 window.cubicLoadVideo = function(vid, forceReload) {
                   pendingVideoId = vid;
+                  pendingAutoPlay = true;
                   if (player && typeof player.loadVideoById === 'function') {
                     if (forceReload || vid !== lastLoadedId) {
                       lastLoadedId = vid;
@@ -659,13 +980,41 @@ object YouTubeIFrameFallbackBridge {
                     }
                     try { player.unMute(); player.setVolume(100); } catch (err) {}
                     player.playVideo();
+                    scheduleAutoPlayKick();
                   }
                 };
-                window.cubicPlay = function() { if (player) { try { player.unMute(); } catch (e) {} player.playVideo(); } };
-                window.cubicPause = function() { if (player) player.pauseVideo(); };
-                window.cubicStop = function() { if (player) { lastLoadedId = null; player.stopVideo(); } };
+                window.cubicPlay = function() {
+                  pendingAutoPlay = true;
+                  if (player) {
+                    try { player.unMute(); player.setVolume(100); } catch (e) {}
+                    player.playVideo();
+                    scheduleAutoPlayKick();
+                  }
+                };
+                window.cubicPause = function() {
+                  pendingAutoPlay = false;
+                  if (autoPlayRetryTimer) { clearTimeout(autoPlayRetryTimer); autoPlayRetryTimer = null; }
+                  if (player) player.pauseVideo();
+                };
+                window.cubicStop = function() {
+                  pendingAutoPlay = false;
+                  if (autoPlayRetryTimer) { clearTimeout(autoPlayRetryTimer); autoPlayRetryTimer = null; }
+                  if (player) { lastLoadedId = null; player.stopVideo(); }
+                };
                 window.cubicSeekTo = function(sec) { if (player) player.seekTo(sec, true); };
-                window.cubicSetRate = function(rate) { if (player && typeof player.setPlaybackRate === 'function') player.setPlaybackRate(rate); };
+                window.cubicSetRate = function(rate) {
+                  if (player && typeof player.setPlaybackRate === 'function') {
+                    var target = rate;
+                    if (typeof player.getAvailablePlaybackRates === 'function') {
+                      var rates = player.getAvailablePlaybackRates();
+                      if (rates && rates.length > 0) {
+                        var maxSupported = rates[rates.length - 1];
+                        if (target > maxSupported) target = maxSupported;
+                      }
+                    }
+                    player.setPlaybackRate(target);
+                  }
+                };
                 window.cubicSetVolume = function(vol) { if (player && typeof player.setVolume === 'function') player.setVolume(vol); };
               </script>
             </body>
@@ -688,7 +1037,7 @@ object YouTubeIFrameFallbackBridge {
             (function() {
               // Auto-accept YouTube cookie consent wall if redirected there
               if (location.hostname && location.hostname.indexOf('consent.') !== -1) {
-                var consentBtn = document.querySelector('form button[type="submit"], button[aria-label*="Accept"], button[jsname]');
+                var consentBtn = document.querySelector('form button[type="submit"], button[aria-label*="Accept"]');
                 if (consentBtn) { consentBtn.click(); }
                 return;
               }
@@ -712,9 +1061,24 @@ object YouTubeIFrameFallbackBridge {
                 if (skip) { try { skip.click(); } catch (e) {} }
               }
 
+              function autoPlayIfAllowed(v) {
+                if (!v || isAdPlaying()) return;
+                if (!window.__cubicUserPaused && !window.__cubicEndedNotified && v.paused) {
+                  try { v.muted = false; v.volume = window.__cubicTargetVolume; } catch (e) {}
+                  var pr = v.play();
+                  if (pr && pr.catch) pr.catch(function(){});
+                }
+              }
+
               function bindVideo(v) {
                 if (!v || v.__cubicBound) return;
                 v.__cubicBound = true;
+                v.addEventListener('loadedmetadata', function() {
+                  autoPlayIfAllowed(v);
+                });
+                v.addEventListener('canplay', function() {
+                  autoPlayIfAllowed(v);
+                });
                 v.addEventListener('playing', function() {
                   if (isAdPlaying()) return;
                   window.__cubicEndedNotified = false;
@@ -738,6 +1102,7 @@ object YouTubeIFrameFallbackBridge {
                   }
                 });
                 CubicBridge.onReady();
+                autoPlayIfAllowed(v);
               }
 
               window.cubicPlay = function() {
@@ -785,9 +1150,19 @@ object YouTubeIFrameFallbackBridge {
               };
 
               if (window.__cubicWatchTimer) clearInterval(window.__cubicWatchTimer);
+              var missingVideoPolls = 0;
               window.__cubicWatchTimer = setInterval(function() {
                 var v = getVideo();
-                if (!v) return;
+                if (!v) {
+                  missingVideoPolls++;
+                  if (missingVideoPolls >= 34) {
+                    clearInterval(window.__cubicWatchTimer);
+                    window.__cubicWatchTimer = null;
+                    CubicBridge.onError(5);
+                  }
+                  return;
+                }
+                missingVideoPolls = 0;
                 bindVideo(v);
 
                 if (isAdPlaying()) {
@@ -857,103 +1232,26 @@ private class CubicYouTubeJsInterface {
 }
 
 /**
- * Off-screen 240dp x 240dp WebView container hosting Cubic Music's dual-mode official YouTube
- * playback engine (App-Origin IFrame API + automatic First-Party `m.youtube.com` Watch fallback).
+ * Background-safe lifecycle bridge for the official YouTube WebView engine.
+ *
+ * The underlying WebView is hosted on `applicationContext` and retained across Activity pauses,
+ * screen-off transitions, and app switches — it is only torn down when [PlayerServiceModern.onDestroy]
+ * shuts down playback completely.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun YouTubeIFrameHiddenHost() {
+    val context = LocalContext.current
     val ytState by YouTubeIFrameFallbackBridge.state.collectAsStateWithLifecycle()
     val videoId = ytState.videoId
 
-    if (!ytState.isActive || videoId.isNullOrBlank()) return
-
-    DisposableEffect(Unit) {
-        onDispose {
-            YouTubeIFrameFallbackBridge.detachAndDestroyWebView()
+    LaunchedEffect(ytState.isActive, videoId, ytState.isPlaying) {
+        if (ytState.isActive && !videoId.isNullOrBlank()) {
+            PlaybackServiceBridge.ensureForegroundServiceStarted(context.applicationContext)
+            YouTubeIFrameFallbackBridge.ensureBackgroundWebView(context.applicationContext)
+            if (ytState.isPlaying || ytState.isBuffering) {
+                YouTubeIFrameFallbackBridge.keepAliveInBackground()
+            }
         }
-    }
-
-    Box(
-        modifier = Modifier
-            .size(240.dp)
-            .offset(x = (-2000).dp, y = (-2000).dp)
-            .alpha(0.01f),
-    ) {
-        AndroidView(
-            modifier = Modifier.size(240.dp),
-            factory = { ctx ->
-                val appOrigin = "https://${ctx.packageName}"
-                WebView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.mediaPlaybackRequiresUserGesture = false
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                    settings.cacheMode = WebSettings.LOAD_DEFAULT
-                    settings.javaScriptCanOpenWindowsAutomatically = false
-                    settings.userAgentString =
-                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
-
-                    val webView = this
-                    runCatching {
-                        CookieManager.getInstance().apply {
-                            setAcceptCookie(true)
-                            setAcceptThirdPartyCookies(webView, true)
-                        }
-                    }
-
-                    webChromeClient = WebChromeClient()
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                        ): Boolean {
-                            val url = request?.url?.toString().orEmpty()
-                            if (url.startsWith("intent:") || url.startsWith("vnd.youtube:") || url.startsWith("market:")) {
-                                return true
-                            }
-                            return !(url.startsWith("https://m.youtube.com") ||
-                                url.startsWith("https://www.youtube.com") ||
-                                url.startsWith("https://music.youtube.com") ||
-                                url.startsWith("https://consent.youtube.com") ||
-                                url.startsWith("https://accounts.google.com") ||
-                                url.startsWith(appOrigin))
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            if (view != null) {
-                                YouTubeIFrameFallbackBridge.onDirectWatchPageFinished(view, url)
-                            }
-                        }
-                    }
-
-                    addJavascriptInterface(CubicYouTubeJsInterface(), "CubicBridge")
-                    YouTubeIFrameFallbackBridge.attachWebView(this)
-
-                    if (ytState.playbackMode == YouTubePlaybackMode.DIRECT_WATCH) {
-                        loadUrl(
-                            "https://m.youtube.com/watch?v=$videoId",
-                            mapOf("Referer" to "https://m.youtube.com/"),
-                        )
-                    } else {
-                        loadDataWithBaseURL(
-                            "$appOrigin/",
-                            YouTubeIFrameFallbackBridge.buildIframePlayerHtml(videoId, appOrigin),
-                            "text/html",
-                            "UTF-8",
-                            null,
-                        )
-                    }
-                }
-            },
-            update = { webView ->
-                YouTubeIFrameFallbackBridge.attachWebView(webView)
-            },
-        )
     }
 }

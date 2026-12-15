@@ -137,7 +137,9 @@ fun PlayerSurfaceBackdrop(
             )
         }
 
-        // 2. Artwork-derived vertical gradient fading cleanly into #121212
+        // 2. Smooth radial artwork-tinted backdrop fading cleanly into #161616 -> #121212
+        val midCanvas = Color(0xFF161616)
+        val deepCanvas = Color(0xFF121212)
         when (surfaceStyle) {
             PlayerSurfaceStyle.LIQUID -> {
                 LiquidAtmosphericOrbs(
@@ -148,46 +150,65 @@ fun PlayerSurfaceBackdrop(
                 )
             }
             PlayerSurfaceStyle.ALTERNATIVE -> {
-                val topGrad = androidx.compose.ui.graphics.lerp(bgColor, tintBase, 0.78f)
+                val radialTint = androidx.compose.ui.graphics.lerp(midCanvas, tintBase, 0.72f)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawRect(
                         brush = Brush.verticalGradient(
-                            colors = listOf(
-                                topGrad,
-                                androidx.compose.ui.graphics.lerp(topGrad, bgColor, 0.55f),
-                                bgColor,
+                            colors = listOf(midCanvas, deepCanvas),
+                        ),
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to radialTint.copy(alpha = 0.88f),
+                                0.45f to androidx.compose.ui.graphics.lerp(radialTint, midCanvas, 0.62f).copy(alpha = 0.68f),
+                                0.82f to midCanvas.copy(alpha = 0.25f),
+                                1.0f to Color.Transparent,
                             ),
+                            center = Offset(size.width * 0.5f, size.height * 0.20f),
+                            radius = size.maxDimension * 0.85f,
                         ),
                     )
                 }
             }
             PlayerSurfaceStyle.STANDARD -> {
-                val topGrad = androidx.compose.ui.graphics.lerp(bgColor, tintBase, 0.82f)
-                val midGrad = androidx.compose.ui.graphics.lerp(bgColor, tintBase, 0.36f)
+                val radialTint = androidx.compose.ui.graphics.lerp(midCanvas, tintBase, 0.78f)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawRect(
                         brush = Brush.verticalGradient(
-                            colors = listOf(
-                                topGrad,
-                                midGrad,
-                                bgColor,
+                            colorStops = arrayOf(
+                                0.0f to midCanvas,
+                                0.60f to deepCanvas,
+                                1.0f to deepCanvas,
                             ),
+                        ),
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to radialTint.copy(alpha = 0.92f),
+                                0.42f to androidx.compose.ui.graphics.lerp(radialTint, midCanvas, 0.55f).copy(alpha = 0.72f),
+                                0.78f to midCanvas.copy(alpha = 0.28f),
+                                1.0f to Color.Transparent,
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.18f),
+                            radius = size.maxDimension * 0.88f,
                         ),
                     )
                 }
             }
         }
 
-        // 3. Subtle legibility scrim at bottom so typography & controls stay crisp
+        // 3. Subtle legibility scrim so typography & controls stay crisp
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = if (surfaceStyle == PlayerSurfaceStyle.LIQUID) 0.30f else 0.14f),
-                            Color.Black.copy(alpha = if (surfaceStyle == PlayerSurfaceStyle.LIQUID) 0.52f else 0.32f),
-                            bgColor.copy(alpha = 0.96f),
+                        colorStops = arrayOf(
+                            0.0f to Color.Black.copy(alpha = if (surfaceStyle == PlayerSurfaceStyle.LIQUID) 0.28f else 0.10f),
+                            0.55f to Color.Black.copy(alpha = if (surfaceStyle == PlayerSurfaceStyle.LIQUID) 0.48f else 0.22f),
+                            1.0f to deepCanvas.copy(alpha = 0.96f),
                         ),
                     ),
                 ),

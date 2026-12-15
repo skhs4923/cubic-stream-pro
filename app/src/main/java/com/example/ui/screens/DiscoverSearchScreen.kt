@@ -35,18 +35,19 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,6 +74,7 @@ import com.cubicmusic.innertube.InnertubePlaylistSummary
 import com.cubicmusic.innertube.InnertubeTrack
 import com.cubicmusic.innertube.SearchFilter
 import com.example.R
+import com.example.data.AudioTrack
 import com.example.data.TrackSource
 import com.example.data.db.entities.DownloadEntryEntity
 import com.example.data.db.entities.SearchHistoryEntity
@@ -80,6 +82,7 @@ import com.example.playback.ActiveDownloadState
 import com.example.ui.DiscoverPaneMode
 import com.example.ui.DiscoverUiState
 import com.example.ui.OnlineCollectionUiState
+import com.example.ui.components.BulkLikeProgress
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.resolveTrackDownloadState
 
@@ -132,6 +135,13 @@ fun DiscoverSearchScreen(
     onDeleteHistoryItem: (String) -> Unit,
     onClearAllHistory: () -> Unit,
     onIdentifySong: () -> Unit = {},
+    followedArtistIds: Set<String> = emptySet(),
+    onToggleFollowArtist: (String, String?) -> Unit = { _, _ -> },
+    favoriteMediaIds: Set<String> = emptySet(),
+    bulkLikeProgress: BulkLikeProgress? = null,
+    onBulkLikeTracks: (List<AudioTrack>) -> Unit = {},
+    excludedTasteMediaIds: Set<String> = emptySet(),
+    onOpenTrackOptions: ((AudioTrack) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // Online Artist / Album / Playlist Detail Screen
@@ -141,10 +151,12 @@ fun DiscoverSearchScreen(
             collection = collection,
             activeMediaId = activeMediaId,
             resolvingMediaId = uiState.resolvingMediaId,
-            relatedTracks = uiState.homeFeed.quickPicks,
+            relatedTracks = uiState.homeFeed.quickPicks.filter { it.mediaId !in excludedTasteMediaIds },
             activeDownloads = activeDownloads,
             downloadEntries = downloadEntries,
             isDownloadsPaused = isDownloadsPaused,
+            followedArtistIds = followedArtistIds,
+            onToggleFollowArtist = onToggleFollowArtist,
             onBack = onCloseCollection,
             onPlayTrackList = { tracks, idx -> onPlayTrackList(tracks, idx, TrackSource.PLAYLIST) },
             onPlayNext = onPlayNext,
@@ -158,6 +170,10 @@ fun DiscoverSearchScreen(
             onCancelCollectionDownloads = onCancelCollectionDownloads,
             onRemoveAllCollectionDownloads = onRemoveAllCollectionDownloads,
             onOpenAlbum = onOpenAlbum,
+            favoriteMediaIds = favoriteMediaIds,
+            bulkLikeProgress = bulkLikeProgress,
+            onBulkLikeTracks = onBulkLikeTracks,
+            onOpenTrackOptions = onOpenTrackOptions,
             modifier = modifier,
         )
         return
@@ -166,7 +182,6 @@ fun DiscoverSearchScreen(
     var searchModeActive by rememberSaveable { mutableStateOf(false) }
     val isInSearchMode = searchModeActive || uiState.query.isNotBlank() || uiState.searchResult != null
     val focusRequester = remember { FocusRequester() }
-    val followedArtists = remember { mutableStateMapOf<String, Boolean>() }
 
     BackHandler(enabled = isInSearchMode || uiState.selectedMoodTitle != null) {
         if (uiState.selectedMoodTitle != null) {
@@ -193,10 +208,8 @@ fun DiscoverSearchScreen(
             activeDownloads = activeDownloads,
             downloadEntries = downloadEntries,
             focusRequester = focusRequester,
-            followedArtists = followedArtists,
-            onToggleFollowArtist = { id ->
-                followedArtists[id] = !(followedArtists[id] ?: false)
-            },
+            followedArtistIds = followedArtistIds,
+            onToggleFollowArtist = onToggleFollowArtist,
             onQueryChange = onQueryChange,
             onSubmitSearch = onSubmitSearch,
             onFilterChange = onFilterChange,
@@ -216,6 +229,7 @@ fun DiscoverSearchScreen(
             onOpenPlaylist = onOpenPlaylist,
             onDeleteHistoryItem = onDeleteHistoryItem,
             onClearAllHistory = onClearAllHistory,
+            onOpenTrackOptions = onOpenTrackOptions,
             modifier = modifier,
         )
     } else if (uiState.selectedMoodTitle != null) {
@@ -280,6 +294,34 @@ fun DiscoverSearchScreen(
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 }
+            } else if (uiState.moodTracks.isEmpty()) {
+                item(key = "mood_empty") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 48.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "No tracks found for ${uiState.selectedMoodTitle}",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "Try another genre or check your connection.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(
+                            onClick = onClearMood,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("mood_empty_back_button"),
+                        ) {
+                            Text("Back to Browse")
+                        }
+                    }
+                }
             } else {
                 itemsIndexed(uiState.moodTracks, key = { idx, t -> "mood_${idx}_${t.mediaId}" }) { idx, track ->
                     BorderlessOnlineTrackRow(
@@ -294,17 +336,23 @@ fun DiscoverSearchScreen(
                         onDownload = { onDownloadTrack(track) },
                         onRemoveDownload = { onRemoveDownload(track.mediaId) },
                         onCancelDownload = { onCancelDownload(track.mediaId) },
+                        onOpenTrackOptions = onOpenTrackOptions?.let { opener ->
+                            { opener(track.toAudioTrackPreview(TrackSource.QUICK_PICKS)) }
+                        },
                     )
                 }
             }
         }
     } else {
-        // BROWSE LANDING (High-contrast white search bar + "Browse all" 2-column colorful grid)
+        // BROWSE LANDING (Spotify Web parity: 48dp #242424 pill search bar, segmented Discover/History toggle, category pills, 140dp rotated-art Mood tiles)
         val moods = uiState.homeFeed.moods
+        val quickPickThumbs = remember(uiState.homeFeed.quickPicks) {
+            uiState.homeFeed.quickPicks.mapNotNull { it.thumbnailUrl }.distinct()
+        }
         LazyColumn(
             modifier = modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .background(com.example.ui.theme.SpotifyTopCanvasBrush)
                 .testTag("discover_screen_list"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 128.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -320,106 +368,413 @@ fun DiscoverSearchScreen(
                         style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
                     )
-                    IconButton(
-                        onClick = onIdentifySong,
-                        modifier = Modifier.testTag("shazam_identify_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Mic,
-                            contentDescription = stringResource(R.string.action_identify_song),
-                            tint = Color.White,
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onRefreshQuickPicks,
+                            modifier = Modifier.testTag("discover_refresh_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.action_refresh_quick_picks),
+                                tint = com.example.ui.theme.SpotifyTextSecondary,
+                            )
+                        }
+                        IconButton(
+                            onClick = onIdentifySong,
+                            modifier = Modifier.testTag("shazam_identify_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = stringResource(R.string.action_identify_song),
+                                tint = Color.White,
+                            )
+                        }
                     }
                 }
             }
 
-            // Full-width high-contrast white rounded search bar
-            item(key = "white_search_pill") {
+            // Full-width pill search bar (48dp, #242424, CircleShape)
+            item(key = "pill_search_bar") {
                 Surface(
-                    color = Color.White,
-                    shape = RoundedCornerShape(8.dp),
+                    color = com.example.ui.theme.SpotifySurfaceElevated,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, com.example.ui.theme.SpotifyHairlineBorder),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .height(48.dp)
+                        .clip(CircleShape)
                         .clickable { searchModeActive = true }
                         .testTag("online_search_bar_trigger"),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 14.dp),
+                            .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Search,
                             contentDescription = null,
-                            tint = Color(0xFF121212),
-                            modifier = Modifier.size(24.dp),
+                            tint = com.example.ui.theme.SpotifyTextSecondary,
+                            modifier = Modifier.size(22.dp),
                         )
                         Text(
                             text = stringResource(R.string.search_what_to_listen),
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                            color = Color(0xFF3A3A3A),
+                            color = com.example.ui.theme.SpotifyTextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
 
-            item(key = "browse_all_title") {
-                Text(
-                    text = stringResource(R.string.section_browse_all),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-
-            if (moods.isEmpty() && uiState.isLoadingFeed) {
-                item(key = "browse_loading") {
-                    Box(
+            // Segmented "Discover" vs "Search History" Pill Toggle
+            item(key = "discover_history_toggle") {
+                val isDiscover = uiState.paneMode == DiscoverPaneMode.DISCOVER
+                Surface(
+                    color = com.example.ui.theme.SpotifySurfaceCard,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, com.example.ui.theme.SpotifyHairlineBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("discover_pane_toggle_row"),
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center,
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        Surface(
+                            color = if (isDiscover) com.example.ui.theme.SpotifySurfaceHover else Color.Transparent,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .clickable { onPaneModeChange(DiscoverPaneMode.DISCOVER) }
+                                .testTag("discover_mode_pill"),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.discover_toggle_discover),
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (isDiscover) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (isDiscover) Color.White else com.example.ui.theme.SpotifyTextSecondary,
+                                )
+                            }
+                        }
+                        Surface(
+                            color = if (!isDiscover) com.example.ui.theme.SpotifySurfaceHover else Color.Transparent,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .clickable { onPaneModeChange(DiscoverPaneMode.HISTORY) }
+                                .testTag("search_history_mode_pill"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = if (!isDiscover) Color.White else com.example.ui.theme.SpotifyTextSecondary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (searchHistory.isNotEmpty()) {
+                                        "${stringResource(R.string.discover_toggle_history)} (${searchHistory.size})"
+                                    } else {
+                                        stringResource(R.string.discover_toggle_history)
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (!isDiscover) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (!isDiscover) Color.White else com.example.ui.theme.SpotifyTextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Category Pills (All, Songs, Artists, Albums, Playlists — active white pill with black text)
+            item(key = "browse_category_pills") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val orderedFilters = listOf(
+                        SearchFilter.ALL,
+                        SearchFilter.SONGS,
+                        SearchFilter.ARTISTS,
+                        SearchFilter.ALBUMS,
+                        SearchFilter.PLAYLISTS,
+                    )
+                    orderedFilters.forEach { filter ->
+                        val selected = uiState.selectedFilter == filter
+                        Surface(
+                            color = if (selected) Color.White else com.example.ui.theme.SpotifySurfaceElevated,
+                            shape = CircleShape,
+                            border = if (selected) null else BorderStroke(1.dp, com.example.ui.theme.SpotifyHairlineBorder),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { onFilterChange(filter) }
+                                .testTag("browse_filter_${filter.name.lowercase()}"),
+                        ) {
+                            Text(
+                                text = filter.label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (selected) Color.Black else Color.White,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (uiState.paneMode == DiscoverPaneMode.HISTORY) {
+                item(key = "history_pane_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.section_search_history),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                        )
+                        if (searchHistory.isNotEmpty()) {
+                            TextButton(
+                                onClick = onClearAllHistory,
+                                modifier = Modifier.testTag("discover_clear_all_history_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteSweep,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Clear All")
+                            }
+                        }
+                    }
+                }
+
+                if (searchHistory.isEmpty()) {
+                    item(key = "history_pane_empty") {
+                        Surface(
+                            color = com.example.ui.theme.SpotifySurfaceCard,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, com.example.ui.theme.SpotifyHairlineBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = com.example.ui.theme.SpotifyTextSecondary,
+                                    modifier = Modifier.size(34.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.empty_search_history),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = com.example.ui.theme.SpotifyTextSecondary,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(searchHistory, key = { "hist_pane_${it.query}" }) { entry ->
+                        Surface(
+                            color = com.example.ui.theme.SpotifySurfaceCard,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, com.example.ui.theme.SpotifyHairlineBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    searchModeActive = true
+                                    onQueryChange(entry.query)
+                                    onSubmitSearch(entry.query)
+                                }
+                                .testTag("history_pane_item_${entry.query}"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = com.example.ui.theme.SpotifyTextSecondary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = entry.query,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { onDeleteHistoryItem(entry.query) },
+                                    modifier = Modifier.testTag("history_pane_delete_${entry.query}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Delete search query",
+                                        tint = com.example.ui.theme.SpotifyTextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else {
-                val displayMoods = moods.ifEmpty {
-                    listOf(
-                        InnertubeMoodGenre("Pop", "mood_pop", null, 0xFFE8115B),
-                        InnertubeMoodGenre("Hip-Hop", "mood_hiphop", null, 0xFFBC5900),
-                        InnertubeMoodGenre("Workout", "mood_workout", null, 0xFF148A08),
-                        InnertubeMoodGenre("Chill", "mood_chill", null, 0xFF0D73EC),
-                        InnertubeMoodGenre("Rock", "mood_rock", null, 0xFFE13300),
-                        InnertubeMoodGenre("Indie", "mood_indie", null, 0xFF8D67AB),
-                        InnertubeMoodGenre("Focus", "mood_focus", null, 0xFF006450),
-                        InnertubeMoodGenre("Electronic", "mood_edm", null, 0xFFAF2896),
+                val quickPicks = if (excludedTasteMediaIds.isEmpty()) {
+                    uiState.homeFeed.quickPicks
+                } else {
+                    uiState.homeFeed.quickPicks.filter { it.mediaId !in excludedTasteMediaIds }
+                }
+                if (quickPicks.isNotEmpty()) {
+                    item(key = "discover_quick_picks_section") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = stringResource(R.string.section_quick_picks),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                itemsIndexed(
+                                    quickPicks.take(12),
+                                    key = { idx, t -> "qp_${idx}_${t.mediaId}" },
+                                ) { idx, track ->
+                                    Surface(
+                                        color = com.example.ui.theme.SpotifySurfaceCard,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, com.example.ui.theme.SpotifyHairlineBorder),
+                                        modifier = Modifier
+                                            .width(136.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                onPlayTrackList(quickPicks, idx, TrackSource.QUICK_PICKS)
+                                            }
+                                            .testTag("discover_quick_pick_$idx"),
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            TrackArtwork(
+                                                artworkUri = track.thumbnailUrl,
+                                                modifier = Modifier.size(116.dp),
+                                                shape = RoundedCornerShape(6.dp),
+                                            )
+                                            Spacer(Modifier.height(8.dp))
+                                            Text(
+                                                text = track.title,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (track.mediaId == activeMediaId) {
+                                                    com.example.ui.theme.SpotifyGreen
+                                                } else {
+                                                    Color.White
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = track.artists.joinToString(", "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = com.example.ui.theme.SpotifyTextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "browse_all_title") {
+                    Text(
+                        text = stringResource(R.string.section_browse_all),
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
 
-                items(displayMoods.chunked(2), key = { pair -> pair.joinToString("_") { it.title } }) { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        pair.forEachIndexed { idx, mood ->
-                            val paletteIdx = (displayMoods.indexOf(mood).coerceAtLeast(0) + idx) % BrowseCategoryPalette.size
-                            val cardColor = BrowseCategoryPalette[paletteIdx]
-                            BrowseCategoryCard(
-                                title = mood.title,
-                                color = cardColor,
-                                onClick = { onSelectMood(mood) },
-                                modifier = Modifier.weight(1f),
-                            )
+                if (moods.isEmpty() && uiState.isLoadingFeed) {
+                    item(key = "browse_loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(color = com.example.ui.theme.SpotifyGreen)
                         }
-                        if (pair.size == 1) {
-                            Spacer(Modifier.weight(1f))
+                    }
+                } else {
+                    val displayMoods = moods.ifEmpty {
+                        listOf(
+                            InnertubeMoodGenre("Pop", "mood_pop", null, 0xFFE8115B),
+                            InnertubeMoodGenre("Hip-Hop", "mood_hiphop", null, 0xFFBC5900),
+                            InnertubeMoodGenre("Workout", "mood_workout", null, 0xFF148A08),
+                            InnertubeMoodGenre("Chill", "mood_chill", null, 0xFF0D73EC),
+                            InnertubeMoodGenre("Rock", "mood_rock", null, 0xFFE13300),
+                            InnertubeMoodGenre("Indie", "mood_indie", null, 0xFF8D67AB),
+                            InnertubeMoodGenre("Focus", "mood_focus", null, 0xFF006450),
+                            InnertubeMoodGenre("Electronic", "mood_edm", null, 0xFFAF2896),
+                        )
+                    }
+
+                    items(displayMoods.chunked(2), key = { pair -> pair.joinToString("_") { it.title } }) { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            pair.forEachIndexed { idx, mood ->
+                                val globalIdx = displayMoods.indexOf(mood).coerceAtLeast(0)
+                                val cardColor = BrowseCategoryPalette[globalIdx % BrowseCategoryPalette.size]
+                                val tileArtwork = quickPickThumbs.getOrNull(globalIdx % quickPickThumbs.size.coerceAtLeast(1))
+                                BrowseCategoryCard(
+                                    title = mood.title,
+                                    color = cardColor,
+                                    artworkUrl = tileArtwork,
+                                    onClick = { onSelectMood(mood) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (pair.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -428,44 +783,59 @@ fun DiscoverSearchScreen(
     }
 }
 
+/**
+ * 140dp height, 8dp radius Spotify Mood & Genre tile with bold top-left title and artwork rotated
+ * 22f degrees clipped in the bottom-right corner.
+ */
 @Composable
 private fun BrowseCategoryCard(
     title: String,
     color: Color,
+    artworkUrl: String? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier
-            .height(94.dp)
+            .height(140.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(
                 Brush.linearGradient(
-                    colors = listOf(color, color.copy(alpha = 0.78f)),
+                    colors = listOf(color, color.copy(alpha = 0.80f)),
                 ),
             )
             .clickable(onClick = onClick)
             .testTag("browse_category_${title.lowercase().replace(" ", "_")}"),
     ) {
-        // Subtle rotated decorative accent square in bottom-right
+        // Artwork rotated 22f degrees clipped cleanly in bottom-right corner
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .offset(x = 14.dp, y = 12.dp)
-                .size(56.dp)
-                .rotate(24f)
+                .offset(x = 14.dp, y = 10.dp)
+                .size(78.dp)
+                .rotate(22f)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black.copy(alpha = 0.22f)),
-        )
+                .background(Color.Black.copy(alpha = 0.28f)),
+        ) {
+            if (!artworkUrl.isNullOrBlank()) {
+                TrackArtwork(
+                    artworkUri = artworkUrl,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(8.dp),
+                )
+            }
+        }
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.ExtraBold,
+            ),
             color = Color.White,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(12.dp),
+                .padding(start = 14.dp, top = 14.dp, end = 44.dp),
         )
     }
 }
@@ -478,8 +848,8 @@ private fun ActiveSearchView(
     activeDownloads: Map<String, ActiveDownloadState>,
     downloadEntries: Map<String, DownloadEntryEntity>,
     focusRequester: FocusRequester,
-    followedArtists: Map<String, Boolean>,
-    onToggleFollowArtist: (String) -> Unit,
+    followedArtistIds: Set<String>,
+    onToggleFollowArtist: (String, String?) -> Unit,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String?) -> Unit,
     onFilterChange: (SearchFilter) -> Unit,
@@ -495,6 +865,7 @@ private fun ActiveSearchView(
     onOpenPlaylist: (InnertubePlaylistSummary) -> Unit,
     onDeleteHistoryItem: (String) -> Unit,
     onClearAllHistory: () -> Unit,
+    onOpenTrackOptions: ((AudioTrack) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -503,7 +874,7 @@ private fun ActiveSearchView(
             .background(MaterialTheme.colorScheme.background)
             .testTag("active_search_screen"),
     ) {
-        // Dark rounded search input (#282828) with clear (x) button and "Cancel" text on right
+        // 48dp #242424 CircleShape pill search bar with clear (x) button and "Cancel" text on right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -512,25 +883,26 @@ private fun ActiveSearchView(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(8.dp),
+                color = com.example.ui.theme.SpotifySurfaceElevated,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, com.example.ui.theme.SpotifyHairlineBorder),
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp),
+                    .height(48.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = com.example.ui.theme.SpotifyTextSecondary,
                         modifier = Modifier.size(20.dp),
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(10.dp))
                     Box(
                         modifier = Modifier.weight(1f),
                         contentAlignment = Alignment.CenterStart,
@@ -539,7 +911,7 @@ private fun ActiveSearchView(
                             Text(
                                 text = stringResource(R.string.search_what_to_listen),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = com.example.ui.theme.SpotifyTextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -549,7 +921,7 @@ private fun ActiveSearchView(
                             onValueChange = onQueryChange,
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            cursorBrush = SolidColor(com.example.ui.theme.SpotifyGreen),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(uiState.query) }),
                             modifier = Modifier
@@ -568,7 +940,7 @@ private fun ActiveSearchView(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = stringResource(R.string.cd_clear_search),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = com.example.ui.theme.SpotifyTextSecondary,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -588,7 +960,7 @@ private fun ActiveSearchView(
             }
         }
 
-        // Filter Chips (All, Songs, Artists, Albums, Playlists) — shown when actively searching or viewing results
+        // Category Pills (All, Songs, Artists, Albums, Playlists — active white pill with black bold text)
         if (uiState.query.isNotBlank() || uiState.searchResult != null) {
             Row(
                 modifier = Modifier
@@ -607,8 +979,9 @@ private fun ActiveSearchView(
                 orderedFilters.forEach { filter ->
                     val selected = uiState.selectedFilter == filter
                     Surface(
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = if (selected) Color.White else com.example.ui.theme.SpotifySurfaceElevated,
                         shape = CircleShape,
+                        border = if (selected) null else BorderStroke(1.dp, com.example.ui.theme.SpotifyHairlineBorder),
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable { onFilterChange(filter) }
@@ -617,10 +990,10 @@ private fun ActiveSearchView(
                         Text(
                             text = filter.label,
                             style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             ),
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            color = if (selected) Color.Black else Color.White,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
                 }
@@ -788,7 +1161,7 @@ private fun ActiveSearchView(
                         (uiState.selectedFilter == SearchFilter.ALL || uiState.selectedFilter == SearchFilter.ARTISTS)
                     ) {
                         item(key = "top_artist_${topArtist.browseId}") {
-                            val following = followedArtists[topArtist.browseId] == true
+                            val following = followedArtistIds.contains(topArtist.browseId)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -819,7 +1192,7 @@ private fun ActiveSearchView(
                                     )
                                 }
                                 Surface(
-                                    color = if (following) Color.Transparent else Color.Transparent,
+                                    color = Color.Transparent,
                                     border = BorderStroke(
                                         1.dp,
                                         if (following) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -827,7 +1200,7 @@ private fun ActiveSearchView(
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .clickable { onToggleFollowArtist(topArtist.browseId) }
+                                        .clickable { onToggleFollowArtist(topArtist.browseId, topArtist.name) }
                                         .testTag("search_follow_artist_${topArtist.browseId}"),
                                 ) {
                                     Text(
@@ -890,6 +1263,9 @@ private fun ActiveSearchView(
                                 onDownload = { onDownloadTrack(topTrack) },
                                 onRemoveDownload = { onRemoveDownload(topTrack.mediaId) },
                                 onCancelDownload = { onCancelDownload(topTrack.mediaId) },
+                                onOpenTrackOptions = onOpenTrackOptions?.let { opener ->
+                                    { opener(topTrack.toAudioTrackPreview(TrackSource.SEARCH)) }
+                                },
                             )
                         }
                     }
@@ -1019,28 +1395,46 @@ private fun ActiveSearchView(
                                 onDownload = { onDownloadTrack(track) },
                                 onRemoveDownload = { onRemoveDownload(track.mediaId) },
                                 onCancelDownload = { onCancelDownload(track.mediaId) },
+                                onOpenTrackOptions = onOpenTrackOptions?.let { opener ->
+                                    { opener(track.toAudioTrackPreview(TrackSource.SEARCH)) }
+                                },
                             )
                         }
                     }
 
-                    if (searchResult.tracks.isEmpty() && searchResult.artists.isEmpty() &&
-                        searchResult.albums.isEmpty() && searchResult.playlists.isEmpty()
-                    ) {
+                    val hasVisibleResultsForFilter = when (uiState.selectedFilter) {
+                        SearchFilter.ALL -> searchResult.tracks.isNotEmpty() ||
+                            searchResult.artists.isNotEmpty() ||
+                            searchResult.albums.isNotEmpty() ||
+                            searchResult.playlists.isNotEmpty()
+                        SearchFilter.SONGS -> searchResult.tracks.isNotEmpty()
+                        SearchFilter.ARTISTS -> searchResult.artists.isNotEmpty()
+                        SearchFilter.ALBUMS -> searchResult.albums.isNotEmpty()
+                        SearchFilter.PLAYLISTS -> searchResult.playlists.isNotEmpty()
+                    }
+
+                    if (!hasVisibleResultsForFilter) {
+                        val emptyNoun = if (uiState.selectedFilter == SearchFilter.ALL) {
+                            "results"
+                        } else {
+                            uiState.selectedFilter.label.lowercase()
+                        }
                         item(key = "no_search_results") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(32.dp),
+                                    .padding(32.dp)
+                                    .testTag("search_empty_results"),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "No results found for \"${searchResult.query}\"",
+                                    text = "No $emptyNoun found for \"${searchResult.query}\"",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = Color.White,
                                 )
                                 Text(
-                                    text = "Check the spelling or try different keywords.",
+                                    text = "Check the spelling, switch filter tabs, or try different keywords.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

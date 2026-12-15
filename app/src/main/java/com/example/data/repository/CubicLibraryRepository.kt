@@ -25,6 +25,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 data class ListeningStatsSnapshot(
     val totalPlays: Int = 0,
@@ -53,6 +54,11 @@ class CubicLibraryRepository(
         File(context.filesDir, "custom_artwork").apply { mkdirs() }
     }
 
+    @Volatile
+    var onHistoryEventRecorded: ((track: AudioTrack, listenedDurationMs: Long, playedAtMs: Long) -> Unit)? = null
+
+    suspend fun getPlaylistById(playlistId: Long): PlaylistEntity? = playlistDao.getPlaylistById(playlistId)
+
     val allSongsFlow: Flow<List<SongEntity>> = songDao.observeAllSongs()
 
     val favoriteSongsFlow: Flow<List<SongEntity>> = songDao.observeFavoriteSongs()
@@ -60,6 +66,8 @@ class CubicLibraryRepository(
     val playlistsWithCountsFlow: Flow<List<PlaylistWithCount>> = playlistDao.observePlaylistsWithCounts()
 
     val recentHistoryFlow: Flow<List<ListeningEventEntity>> = historyDao.observeRecentHistory(limit = 100)
+
+    val allHistoryFlow: Flow<List<ListeningEventEntity>> = historyDao.observeAllHistory()
 
     val downloadedSongsFlow: Flow<List<SongEntity>> = downloadAndCacheDao.observeDownloadedSongs()
 
@@ -103,6 +111,56 @@ class CubicLibraryRepository(
         songDao.setFavorite(mediaId, !existing.isFavorite)
     }
 
+    /**
+     * Heart+ bulk-favorite: finds all tracks in [tracks] that are not yet favorited in Room,
+     * safely upserts any missing online tracks without disturbing playlists, and marks them
+     * favorite in small batches while emitting `(completed, total)` progress updates.
+     */
+    suspend fun bulkFavoriteTracks(
+        tracks: List<AudioTrack>,
+        onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
+    ): Int = withContext(Dispatchers.IO) {
+        val distinctTracks = tracks.distinctBy { it.mediaId }
+        if (distinctTracks.isEmpty()) return@withContext 0
+
+        val existingById = distinctTracks
+            .map { it.mediaId }
+            .chunked(500)
+            .flatMap { chunk -> songDao.getSongsByIds(chunk) }
+            .associateBy { it.mediaId }
+
+        val unlikedTracks = distinctTracks.filter { track ->
+            existingById[track.mediaId]?.isFavorite != true
+        }
+        val total = unlikedTracks.size
+        if (total == 0) {
+            onProgress(0, 0)
+            return@withContext 0
+        }
+
+        val now = System.currentTimeMillis()
+        val batchSize = 10
+        var completed = 0
+        onProgress(0, total)
+
+        unlikedTracks.chunked(batchSize).forEach { batch ->
+            val missingEntities = batch
+                .filter { existingById[it.mediaId] == null }
+                .map { SongEntity.fromAudioTrack(it).copy(isFavorite = true, favoriteAtMs = now) }
+            if (missingEntities.isNotEmpty()) {
+                songDao.upsertPreservingUserState(missingEntities)
+            }
+            songDao.bulkSetFavorite(
+                mediaIds = batch.map { it.mediaId },
+                isFavorite = true,
+                timestampMs = now,
+            )
+            completed += batch.size
+            onProgress(completed, total)
+        }
+        completed
+    }
+
     suspend fun recordTrackPlayed(
         track: AudioTrack,
         listenedDurationMs: Long = track.durationMs.coerceAtLeast(15_000L),
@@ -129,6 +187,7 @@ class CubicLibraryRepository(
                 completed = completed,
             ),
         )
+        onHistoryEventRecorded?.invoke(track, listenedDurationMs.coerceAtLeast(0L), now)
     }
 
     suspend fun createPlaylist(name: String, description: String? = null): Long {
@@ -149,7 +208,81 @@ class CubicLibraryRepository(
         }
     }
 
+    /**
+     * Persists updated playlist name, optional description/bio, and optional custom cover image
+     * (copied into app-managed internal storage) or resets custom artwork back to auto-collage.
+     */
+    suspend fun updatePlaylistDetails(
+        playlistId: Long,
+        newName: String,
+        newDescription: String?,
+        newCoverImageUri: Uri? = null,
+        resetCoverToCollage: Boolean = false,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty()) return@withContext false
+        val existing = playlistDao.getPlaylistById(playlistId) ?: return@withContext false
+        val cleanDescription = newDescription?.trim()?.takeIf { it.isNotEmpty() }
+
+        val resolvedArtworkPath: String? = when {
+            resetCoverToCollage -> {
+                deleteManagedArtworkFileIfPresent(existing.artworkPath)
+                null
+            }
+            newCoverImageUri != null -> {
+                persistPlaylistCoverImage(playlistId, newCoverImageUri)
+                    ?.also { newPath ->
+                        if (existing.artworkPath != newPath) {
+                            deleteManagedArtworkFileIfPresent(existing.artworkPath)
+                        }
+                    }
+                    ?: existing.artworkPath
+            }
+            else -> existing.artworkPath
+        }
+
+        playlistDao.updatePlaylistDetails(
+            playlistId = playlistId,
+            name = cleanName,
+            description = cleanDescription,
+            artworkPath = resolvedArtworkPath,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        true
+    }
+
+    private fun persistPlaylistCoverImage(playlistId: Long, sourceImageUri: Uri): String? {
+        return try {
+            val destFile = File(customArtworkDir, "playlist_${playlistId}_${System.currentTimeMillis()}.jpg")
+            context.contentResolver.openInputStream(sourceImageUri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+            Uri.fromFile(destFile).toString()
+        } catch (t: Throwable) {
+            Timber.e(t, "Failed to persist custom playlist cover for playlist %d", playlistId)
+            null
+        }
+    }
+
+    private fun deleteManagedArtworkFileIfPresent(artworkUriString: String?) {
+        if (artworkUriString.isNullOrBlank()) return
+        runCatching {
+            val uri = Uri.parse(artworkUriString)
+            if (uri.scheme == "file") {
+                val path = uri.path ?: return
+                val file = File(path)
+                if (file.exists() && file.parentFile?.canonicalPath == customArtworkDir.canonicalPath) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
     suspend fun deletePlaylist(playlistId: Long) {
+        val existing = playlistDao.getPlaylistById(playlistId)
+        deleteManagedArtworkFileIfPresent(existing?.artworkPath)
         playlistDao.deletePlaylist(playlistId)
     }
 
@@ -202,29 +335,46 @@ class CubicLibraryRepository(
     }
 
     companion object {
+        private val UTC_TZ: TimeZone = TimeZone.getTimeZone("UTC")
+        private const val MILLIS_PER_DAY = 86_400_000L
+
         private fun dayFormatter(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
         fun formatDayKey(epochMs: Long): String = dayFormatter().format(Date(epochMs))
 
+        private fun utcNoonEpochDay(year: Int, monthZeroBased: Int, dayOfMonth: Int): Long {
+            val utc = Calendar.getInstance(UTC_TZ).apply {
+                clear()
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, monthZeroBased)
+                set(Calendar.DAY_OF_MONTH, dayOfMonth)
+                set(Calendar.HOUR_OF_DAY, 12)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            return Math.floorDiv(utc.timeInMillis, MILLIS_PER_DAY)
+        }
+
+        private fun parseDayKeyToEpochDay(key: String): Long? {
+            val parts = key.trim().split('-')
+            if (parts.size != 3) return null
+            val year = parts[0].toIntOrNull() ?: return null
+            val month = parts[1].toIntOrNull()?.takeIf { it in 1..12 } ?: return null
+            val day = parts[2].toIntOrNull()?.takeIf { it in 1..31 } ?: return null
+            return utcNoonEpochDay(year, month - 1, day)
+        }
+
         /**
-         * Computes (currentStreakDays, longestStreakDays) from sorted distinct `yyyy-MM-dd` day keys.
+         * Computes (currentStreakDays, longestStreakDays) from distinct `yyyy-MM-dd` day keys.
+         * Uses local calendar date + UTC noon epoch-day math so DST/timezone offsets never drift day differences.
          */
         fun computeStreaks(distinctDaysDesc: List<String>): Pair<Int, Int> {
             if (distinctDaysDesc.isEmpty()) return 0 to 0
-            val fmt = dayFormatter()
-            val epochDays = distinctDaysDesc.mapNotNull { key ->
-                runCatching {
-                    val date = fmt.parse(key) ?: return@runCatching null
-                    val cal = Calendar.getInstance().apply {
-                        time = date
-                        set(Calendar.HOUR_OF_DAY, 12)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }
-                    cal.timeInMillis / 86_400_000L
-                }.getOrNull()
-            }.distinct().sortedDescending()
+            val epochDays = distinctDaysDesc
+                .mapNotNull(::parseDayKeyToEpochDay)
+                .distinct()
+                .sortedDescending()
 
             if (epochDays.isEmpty()) return 0 to 0
 
@@ -240,13 +390,13 @@ class CubicLibraryRepository(
                 }
             }
 
-            // Current streak counts backward starting from today or yesterday
-            val todayEpochDay = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 12)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }.timeInMillis / 86_400_000L
+            // Current streak counts backward starting from local today or local yesterday
+            val localNow = Calendar.getInstance()
+            val todayEpochDay = utcNoonEpochDay(
+                year = localNow.get(Calendar.YEAR),
+                monthZeroBased = localNow.get(Calendar.MONTH),
+                dayOfMonth = localNow.get(Calendar.DAY_OF_MONTH),
+            )
 
             val mostRecent = epochDays.first()
             val current = if (todayEpochDay - mostRecent <= 1L) {

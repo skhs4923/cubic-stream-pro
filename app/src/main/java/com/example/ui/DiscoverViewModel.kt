@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cubicmusic.innertube.InnertubeAlbumSummary
@@ -64,7 +65,9 @@ data class DiscoverUiState(
     val moodTracks: List<InnertubeTrack> = emptyList(),
     val suggestions: List<SearchSuggestion> = emptyList(),
     val searchResult: InnertubeSearchResult? = null,
+    val collectionStack: List<OnlineCollectionUiState> = emptyList(),
     val browsingCollection: OnlineCollectionUiState? = null,
+    val followedArtistIds: Set<String> = emptySet(),
     val activeClientLabel: String = "WEB_REMIX",
     val statusMessage: String? = null,
 )
@@ -73,14 +76,42 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     private val app = application as CubicMusicApplication
     private val innertubeRepo = app.innertubeRepository
+    private val cloudSync = app.cloudSyncRepository
+    private val discoverPrefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(
-        DiscoverUiState(activeClientLabel = innertubeRepo.lastWorkingClientName),
+        DiscoverUiState(
+            activeClientLabel = innertubeRepo.lastWorkingClientName,
+            followedArtistIds = loadPersistedFollowedArtistIds(),
+        ),
     )
     val uiState: StateFlow<DiscoverUiState> = _uiState.asStateFlow()
 
     val searchHistory: StateFlow<List<SearchHistoryEntity>> = innertubeRepo.searchHistoryFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    private fun loadPersistedFollowedArtistIds(): Set<String> {
+        return discoverPrefs.getStringSet(KEY_FOLLOWED_ARTIST_IDS, emptySet())
+            ?.toSet()
+            ?: emptySet()
+    }
+
+    fun toggleFollowArtist(artistId: String, artistName: String? = null) {
+        val cleanId = artistId.trim()
+        if (cleanId.isEmpty()) return
+        val current = _uiState.value.followedArtistIds
+        val nowFollowed = cleanId !in current
+        val updated = if (nowFollowed) current + cleanId else current - cleanId
+        discoverPrefs.edit().putStringSet(KEY_FOLLOWED_ARTIST_IDS, updated.toHashSet()).apply()
+        val label = artistName?.takeIf { it.isNotBlank() } ?: "artist"
+        _uiState.update {
+            it.copy(
+                followedArtistIds = updated,
+                statusMessage = if (nowFollowed) "Following $label" else "Unfollowed $label",
+            )
+        }
+        cloudSync.pushUserProfileAndSettings()
+    }
 
     private var suggestionJob: Job? = null
     private var searchJob: Job? = null
@@ -89,6 +120,13 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     init {
         loadHomeFeed(forceRefreshQuickPicks = false)
+        viewModelScope.launch {
+            cloudSync.remoteFollowedArtists.collect { remoteFollowed ->
+                if (remoteFollowed != null) {
+                    _uiState.update { it.copy(followedArtistIds = remoteFollowed) }
+                }
+            }
+        }
     }
 
     fun setPaneMode(mode: DiscoverPaneMode) {
@@ -160,10 +198,12 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     suggestions = emptyList(),
                     selectedMoodTitle = null,
                     moodTracks = emptyList(),
+                    collectionStack = emptyList(),
                     browsingCollection = null,
                 )
             }
             val result = innertubeRepo.search(q, filter)
+            cloudSync.pushSearchQuery(q, filter.name.lowercase())
             _uiState.update {
                 it.copy(
                     isSearching = false,
@@ -182,6 +222,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     isSearching = true,
                     selectedMoodTitle = mood.title,
                     searchResult = null,
+                    collectionStack = emptyList(),
                     browsingCollection = null,
                 )
             }
@@ -200,45 +241,70 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(selectedMoodTitle = null, moodTracks = emptyList()) }
     }
 
-    fun openOnlineArtist(artist: InnertubeArtistSummary) {
-        browseJob?.cancel()
-        _uiState.update {
-            it.copy(
-                browsingCollection = OnlineCollectionUiState(
-                    type = OnlineCollectionType.ARTIST,
-                    browseId = artist.browseId,
-                    title = artist.name,
-                    subtitle = artist.subscribers ?: "Artist",
-                    artworkUrl = artist.thumbnailUrl,
-                    isLoading = true,
-                ),
+    private fun pushCollection(entry: OnlineCollectionUiState) {
+        _uiState.update { state ->
+            val top = state.collectionStack.lastOrNull()
+            val nextStack = if (top != null && top.type == entry.type && top.browseId == entry.browseId) {
+                state.collectionStack.dropLast(1) + entry
+            } else {
+                state.collectionStack + entry
+            }
+            state.copy(
+                collectionStack = nextStack,
+                browsingCollection = nextStack.lastOrNull(),
             )
         }
+    }
+
+    private fun updateCollectionById(
+        type: OnlineCollectionType,
+        browseId: String,
+        transform: (OnlineCollectionUiState) -> OnlineCollectionUiState,
+    ) {
+        _uiState.update { state ->
+            val idx = state.collectionStack.indexOfLast { it.type == type && it.browseId == browseId }
+            if (idx < 0) return@update state
+            val updatedItem = transform(state.collectionStack[idx])
+            val updatedStack = state.collectionStack.toMutableList().apply { this[idx] = updatedItem }
+            state.copy(
+                collectionStack = updatedStack,
+                browsingCollection = updatedStack.lastOrNull(),
+            )
+        }
+    }
+
+    fun openOnlineArtist(artist: InnertubeArtistSummary) {
+        browseJob?.cancel()
+        pushCollection(
+            OnlineCollectionUiState(
+                type = OnlineCollectionType.ARTIST,
+                browseId = artist.browseId,
+                title = artist.name,
+                subtitle = artist.subscribers ?: "Artist",
+                artworkUrl = artist.thumbnailUrl,
+                isLoading = true,
+            ),
+        )
         browseJob = viewModelScope.launch {
             val page = innertubeRepo.browseArtist(artist.browseId)
-            _uiState.update { state ->
-                val cur = state.browsingCollection ?: return@update state
+            updateCollectionById(OnlineCollectionType.ARTIST, artist.browseId) { cur ->
                 if (page == null) {
-                    state.copy(
-                        browsingCollection = cur.copy(
-                            isLoading = false,
-                            errorMessage = "Could not load artist catalog.",
-                        ),
+                    cur.copy(
+                        isLoading = false,
+                        errorMessage = "Could not load artist catalog.",
                     )
                 } else {
-                    state.copy(
-                        browsingCollection = cur.copy(
-                            title = page.name.ifBlank { cur.title },
-                            subtitle = listOfNotNull(
-                                page.subscriberCountText ?: artist.subscribers,
-                                "${page.topSongs.size} songs",
-                            ).joinToString(" • "),
-                            artworkUrl = page.thumbnailUrl ?: cur.artworkUrl,
-                            isLoading = false,
-                            tracks = page.topSongs,
-                            albums = page.albums,
-                            errorMessage = null,
-                        ),
+                    cur.copy(
+                        title = page.name.ifBlank { cur.title },
+                        subtitle = listOfNotNull(
+                            page.subscriberCountText ?: artist.subscribers,
+                            "${page.topSongs.size} songs",
+                        ).joinToString(" • "),
+                        artworkUrl = page.thumbnailUrl ?: cur.artworkUrl,
+                        isLoading = false,
+                        tracks = page.topSongs,
+                        albums = page.albums,
+                        errorMessage = null,
                     )
                 }
             }
@@ -247,43 +313,36 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     fun openOnlineAlbum(album: InnertubeAlbumSummary) {
         browseJob?.cancel()
-        _uiState.update {
-            it.copy(
-                browsingCollection = OnlineCollectionUiState(
-                    type = OnlineCollectionType.ALBUM,
-                    browseId = album.browseId,
-                    title = album.title,
-                    subtitle = listOfNotNull(album.artist, album.year).joinToString(" • "),
-                    artworkUrl = album.thumbnailUrl,
-                    isLoading = true,
-                ),
-            )
-        }
+        pushCollection(
+            OnlineCollectionUiState(
+                type = OnlineCollectionType.ALBUM,
+                browseId = album.browseId,
+                title = album.title,
+                subtitle = listOfNotNull(album.artist, album.year).joinToString(" • "),
+                artworkUrl = album.thumbnailUrl,
+                isLoading = true,
+            ),
+        )
         browseJob = viewModelScope.launch {
             val page = innertubeRepo.browseAlbum(album.browseId)
-            _uiState.update { state ->
-                val cur = state.browsingCollection ?: return@update state
+            updateCollectionById(OnlineCollectionType.ALBUM, album.browseId) { cur ->
                 if (page == null) {
-                    state.copy(
-                        browsingCollection = cur.copy(
-                            isLoading = false,
-                            errorMessage = "Could not load album tracks.",
-                        ),
+                    cur.copy(
+                        isLoading = false,
+                        errorMessage = "Could not load album tracks.",
                     )
                 } else {
-                    state.copy(
-                        browsingCollection = cur.copy(
-                            title = page.title.ifBlank { cur.title },
-                            subtitle = listOfNotNull(
-                                page.artist.ifBlank { album.artist },
-                                page.year ?: album.year,
-                                "${page.tracks.size} tracks",
-                            ).joinToString(" • "),
-                            artworkUrl = page.thumbnailUrl ?: cur.artworkUrl,
-                            isLoading = false,
-                            tracks = page.tracks,
-                            errorMessage = null,
-                        ),
+                    cur.copy(
+                        title = page.title.ifBlank { cur.title },
+                        subtitle = listOfNotNull(
+                            page.artist.ifBlank { album.artist },
+                            page.year ?: album.year,
+                            "${page.tracks.size} tracks",
+                        ).joinToString(" • "),
+                        artworkUrl = page.thumbnailUrl ?: cur.artworkUrl,
+                        isLoading = false,
+                        tracks = page.tracks,
+                        errorMessage = null,
                     )
                 }
             }
@@ -292,39 +351,32 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     fun openOnlinePlaylist(playlist: InnertubePlaylistSummary) {
         browseJob?.cancel()
-        _uiState.update {
-            it.copy(
-                browsingCollection = OnlineCollectionUiState(
-                    type = OnlineCollectionType.PLAYLIST,
-                    browseId = playlist.browseId,
-                    title = playlist.title,
-                    subtitle = listOfNotNull(playlist.author, playlist.trackCountText).joinToString(" • "),
-                    artworkUrl = playlist.thumbnailUrl,
-                    isLoading = true,
-                ),
-            )
-        }
+        pushCollection(
+            OnlineCollectionUiState(
+                type = OnlineCollectionType.PLAYLIST,
+                browseId = playlist.browseId,
+                title = playlist.title,
+                subtitle = listOfNotNull(playlist.author, playlist.trackCountText).joinToString(" • "),
+                artworkUrl = playlist.thumbnailUrl,
+                isLoading = true,
+            ),
+        )
         browseJob = viewModelScope.launch {
             val page = innertubeRepo.browsePlaylist(playlist.browseId)
-            _uiState.update { state ->
-                val cur = state.browsingCollection ?: return@update state
+            updateCollectionById(OnlineCollectionType.PLAYLIST, playlist.browseId) { cur ->
                 if (page == null) {
-                    state.copy(
-                        browsingCollection = cur.copy(
-                            isLoading = false,
-                            errorMessage = "Could not load playlist tracks.",
-                        ),
+                    cur.copy(
+                        isLoading = false,
+                        errorMessage = "Could not load playlist tracks.",
                     )
                 } else {
-                    state.copy(
-                        browsingCollection = cur.copy(
-                            title = page.title.ifBlank { cur.title },
-                            subtitle = "${page.author} • ${page.tracks.size} tracks",
-                            artworkUrl = page.thumbnailUrl ?: cur.artworkUrl,
-                            isLoading = false,
-                            tracks = page.tracks,
-                            errorMessage = null,
-                        ),
+                    cur.copy(
+                        title = page.title.ifBlank { cur.title },
+                        subtitle = "${page.author} • ${page.tracks.size} tracks",
+                        artworkUrl = page.thumbnailUrl ?: cur.artworkUrl,
+                        isLoading = false,
+                        tracks = page.tracks,
+                        errorMessage = null,
                     )
                 }
             }
@@ -333,7 +385,17 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     fun closeOnlineCollection() {
         browseJob?.cancel()
-        _uiState.update { it.copy(browsingCollection = null) }
+        _uiState.update { state ->
+            val popped = if (state.collectionStack.isNotEmpty()) {
+                state.collectionStack.dropLast(1)
+            } else {
+                emptyList()
+            }
+            state.copy(
+                collectionStack = popped,
+                browsingCollection = popped.lastOrNull(),
+            )
+        }
     }
 
     fun playOnlineTrack(
@@ -383,13 +445,20 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
             result.fold(
                 onSuccess = { playable ->
+                    val useIFrameQueue = YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(playable.uri)
                     val queueAudioTracks = tracks.mapIndexed { idx, t ->
                         if (idx == safeIndex) {
                             playable
                         } else {
+                            // Never pre-populate ytiframe:// URIs into ExoPlayer queues; let the service resolve on demand
+                            val unresolvedUri = if (useIFrameQueue) {
+                                t.directStreamUrl ?: "${YouTubeIFrameFallbackBridge.SCHEME_PREFIX}${t.mediaId}"
+                            } else {
+                                t.directStreamUrl ?: "https://music.youtube.com/watch?v=${t.mediaId}"
+                            }
                             AudioTrack(
                                 mediaId = t.mediaId,
-                                uri = t.directStreamUrl ?: "${YouTubeIFrameFallbackBridge.SCHEME_PREFIX}${t.mediaId}",
+                                uri = unresolvedUri,
                                 title = t.title,
                                 artist = t.artists.joinToString(", ").ifBlank { "Unknown Artist" },
                                 album = t.album ?: "YouTube Music",
@@ -400,7 +469,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
 
-                    if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(playable.uri)) {
+                    if (useIFrameQueue) {
                         val videoId = YouTubeIFrameFallbackBridge.extractVideoId(playable.uri)
                         PlaybackServiceBridge.dispatch(app) { engine -> engine.stopAndClearQueue() }
                         YouTubeIFrameFallbackBridge.playQueue(queueAudioTracks, safeIndex, videoId)
@@ -547,12 +616,14 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     fun deleteHistoryItem(query: String) {
         viewModelScope.launch {
             innertubeRepo.deleteSearchHistoryItem(query)
+            cloudSync.deleteRemoteSearchQuery(query)
         }
     }
 
     fun clearAllHistory() {
         viewModelScope.launch {
             innertubeRepo.clearAllSearchHistory()
+            cloudSync.clearRemoteSearchHistory()
             _uiState.update { it.copy(statusMessage = "Search history cleared") }
         }
     }
@@ -606,5 +677,10 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "cubic_discover_prefs"
+        private const val KEY_FOLLOWED_ARTIST_IDS = "followed_artist_ids"
     }
 }

@@ -25,8 +25,12 @@ import com.example.data.db.entities.PlaylistEntity
 import com.example.data.db.entities.SearchHistoryEntity
 import com.example.data.db.entities.SongEntity
 import com.example.playback.StreamClientPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 
@@ -47,6 +51,7 @@ class InnertubeRepository(
     private val syncManager = YtmSessionSyncManager(client)
     private val streamUrlCache = ConcurrentHashMap<String, StreamSourceCandidate>()
     private val streamUserAgentByUrl = ConcurrentHashMap<String, String>()
+    private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
         streamClientPreferences?.let { prefs ->
@@ -58,6 +63,28 @@ class InnertubeRepository(
                 Timber.i("Restored persisted last-working stream client: %s", saved.clientName)
             }
         }
+        sessionScope.launch {
+            restorePersistedSession()
+        }
+    }
+
+    suspend fun restorePersistedSession(): Boolean {
+        return runCatching {
+            val saved = db.searchAndSessionDao().getActiveSessionSnapshot() ?: return false
+            if (saved.isUserLoggedOut || saved.cookieHeader.isNullOrBlank()) return false
+            client.updateSessionContext(
+                InnertubeSessionContext(
+                    authUser = saved.authUser,
+                    pageId = saved.pageId?.takeIf { it.isNotBlank() },
+                    cookieHeader = saved.cookieHeader,
+                    isUserLoggedOut = false,
+                ),
+            )
+            Timber.i("Restored persisted YouTube Music session for %s", saved.accountName)
+            true
+        }.onFailure { t ->
+            Timber.w(t, "Failed to restore persisted YouTube Music session")
+        }.getOrDefault(false)
     }
 
     @Volatile
@@ -71,6 +98,10 @@ class InnertubeRepository(
 
     val lastWorkingClientName: String
         get() = client.lastSuccessfulClient.clientName
+
+    fun setDataSaverEnabled(enabled: Boolean) {
+        client.dataSaverMode = enabled
+    }
 
     suspend fun getHomeFeed(forceRefreshQuickPicks: Boolean = false): InnertubeHomeFeed {
         val existing = cachedHomeFeed
@@ -292,14 +323,17 @@ class InnertubeRepository(
             isUserLoggedOut = false,
         )
         client.updateSessionContext(context)
+        db.searchAndSessionDao().deactivateOtherSessions(sessionId)
         db.searchAndSessionDao().upsertSession(
             AccountSessionEntity(
                 sessionId = sessionId,
                 accountName = accountName.ifBlank { "YouTube Music ($authUser)" },
                 authUser = authUser,
                 pageId = pageId?.takeIf { it.isNotBlank() },
+                cookieHeader = cookieHeader.takeIf { it.isNotBlank() },
                 isActive = true,
                 isUserLoggedOut = false,
+                updatedAtMs = System.currentTimeMillis(),
             ),
         )
         return syncActiveSession(context)

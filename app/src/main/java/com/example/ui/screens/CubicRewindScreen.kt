@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -30,10 +31,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalIconButton
@@ -51,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -80,8 +84,10 @@ fun CubicRewindOverlay(
     playlists: List<PlaylistWithCount>,
     storageOverview: StorageOverviewState,
     recentHistory: List<ListeningEventEntity>,
+    excludedTasteMediaIds: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onPlayTopMix: (List<AudioTrack>) -> Unit,
+    onOpenSoundCapsule: () -> Unit = {},
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -90,16 +96,26 @@ fun CubicRewindOverlay(
     ) {
         BackHandler(enabled = visible) { onDismiss() }
 
+        val context = LocalContext.current
         val pagerState = rememberPagerState(pageCount = { 4 })
         val scope = rememberCoroutineScope()
 
-        val topSongs = remember(allSongs) {
-            allSongs
+        val eligibleSongs = remember(allSongs, excludedTasteMediaIds) {
+            if (excludedTasteMediaIds.isEmpty()) allSongs
+            else allSongs.filter { it.mediaId !in excludedTasteMediaIds }
+        }
+        val eligibleHistory = remember(recentHistory, excludedTasteMediaIds) {
+            if (excludedTasteMediaIds.isEmpty()) recentHistory
+            else recentHistory.filter { it.mediaId !in excludedTasteMediaIds }
+        }
+
+        val topSongs = remember(eligibleSongs) {
+            eligibleSongs
                 .sortedWith(compareByDescending<SongEntity> { it.playCount }.thenByDescending { it.totalPlayTimeMs })
                 .take(5)
         }
-        val listenerPersona = remember(stats, recentHistory, storageOverview) {
-            computeListenerPersona(stats, recentHistory, storageOverview)
+        val listenerPersona = remember(stats, eligibleHistory, storageOverview) {
+            computeListenerPersona(stats, eligibleHistory, storageOverview)
         }
 
         val bg = MaterialTheme.colorScheme.background
@@ -175,14 +191,57 @@ fun CubicRewindOverlay(
                             style = MaterialTheme.typography.titleLarge,
                         )
                     }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("rewind_close_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.cd_close_rewind),
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenSoundCapsule()
+                            },
+                            modifier = Modifier.testTag("rewind_open_sound_capsule_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoGraph,
+                                contentDescription = stringResource(R.string.sound_capsule_title),
+                                tint = primary,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val topArtist = stats.topArtists.firstOrNull()?.artistName ?: "Discovering new artists"
+                                val topTrack = topSongs.firstOrNull()?.let { "${it.title} by ${it.artist}" } ?: "Building my mix"
+                                val shareSummary = buildString {
+                                    appendLine("My Music Rewind Recap")
+                                    appendLine("Persona: ${listenerPersona.first}")
+                                    appendLine("Listening Time: ${formatTotalDuration(stats.totalListeningMs)} (${stats.totalPlays} plays)")
+                                    appendLine("Streak: ${stats.currentDailyStreak}d current • ${stats.longestDailyStreak}d best")
+                                    appendLine("Top Artist: $topArtist")
+                                    append("Top Track: $topTrack")
+                                }
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "My Music Rewind Recap")
+                                    putExtra(Intent.EXTRA_TEXT, shareSummary)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(intent, "Share Music Rewind"))
+                                }
+                            },
+                            modifier = Modifier.testTag("rewind_share_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = stringResource(R.string.action_share),
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("rewind_close_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.cd_close_rewind),
+                            )
+                        }
                     }
                 }
 
@@ -223,7 +282,7 @@ fun CubicRewindOverlay(
                             stats = stats,
                             storageOverview = storageOverview,
                             playlistCount = playlists.size,
-                            recentHistory = recentHistory,
+                            recentHistory = eligibleHistory,
                             primary = primary,
                             tertiary = tertiary,
                         )
@@ -674,7 +733,7 @@ private fun RewindLibraryHabitsCard(
             }
 
             Text(
-                text = "Cubic Music • ${stats.totalPlays} total logged plays stored locally in Room DB",
+                text = "Music Stream Pro • ${stats.totalPlays} total logged plays stored locally in Room DB",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -727,6 +786,6 @@ private fun computeListenerPersona(
     stats.currentDailyStreak >= 7 -> "Streak Virtuoso" to "Consistent daily listening momentum."
     storageOverview.downloadedCount >= 10 -> "Offline Audiophile" to "Always ready with verified offline downloads."
     recentHistory.size >= 25 -> "Deep Explorer" to "Constantly cycling fresh tracks and mixes."
-    stats.totalPlays > 0 -> "Studio Listener" to "Building your sonic archive in Cubic Music."
+    stats.totalPlays > 0 -> "Studio Listener" to "Building your sonic archive in Music Stream Pro."
     else -> "Fresh Session" to "Start streaming or importing tracks to unlock your persona."
 }

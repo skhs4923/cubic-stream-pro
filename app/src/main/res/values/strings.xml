@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">Cubic Music</string>
-    <string name="app_tagline">Dual-Engine Audiophile Player</string>
+    <string name="app_name">Music Stream Pro</string>
+    <string name="app_tagline">Dual-Engine Streaming &amp; Audiophile Player</string>
 
     <!-- Navigation & Sections -->
     <string name="nav_library">Library</string>
@@ -22,7 +22,7 @@
 
     <!-- Permission & Empty States -->
     <string name="permission_audio_title">Access Local Audio Library</string>
-    <string name="permission_audio_rationale">Allow Cubic Music to scan your on-device audio tracks via MediaStore, or import individual files with zero permissions.</string>
+    <string name="permission_audio_rationale">Allow Music Stream Pro to scan your on-device audio tracks via MediaStore, or import individual files with zero permissions.</string>
     <string name="empty_library_title">No Local Audio Found</string>
     <string name="empty_library_subtitle">Scan your device storage or import MP3, FLAC, OGG, M4A, or WAV tracks directly into the playback engine.</string>
     <string name="empty_queue_title">Queue is Empty</string>
@@ -60,7 +60,7 @@
     <!-- Status & Source Labels -->
     <string name="source_on_device">On Device</string>
     <string name="source_imported">Imported File</string>
-    <string name="notification_channel_name">Cubic Music Playback</string>
+    <string name="notification_channel_name">Music Stream Pro Playback</string>
     <string name="notification_channel_desc">Media playback controls and active audio engine status</string>
 
     <!-- Phase 2: Playlists, Stats, Custom Cover & Backup -->
@@ -122,18 +122,25 @@
     <string name="action_open_comments">Comments</string>
     <string name="comments_sheet_title">Track Comments</string>
     <string name="comments_empty_hint">No comments yet for this track. Online tracks from Audius display live listener comments here.</string>
-    <string name="action_open_rewind">Cubic Rewind</string>
-    <string name="rewind_title">Cubic Rewind</string>
+    <string name="action_open_rewind">Music Rewind</string>
+    <string name="rewind_title">Music Rewind</string>
     <string name="rewind_subtitle">Your personal listening recap cards powered by Room analytics</string>
     <string name="action_play_top_mix">Play Top Mix</string>
     <string name="cd_player_menu">More player options</string>
-    <string name="cd_close_rewind">Close Cubic Rewind</string>
+    <string name="cd_close_rewind">Close Music Rewind</string>
 
     <!-- Phase 8: Settings Assistant, Homescreen Widget, Android Auto, Android TV & Release Checker -->
-    <string name="widget_description">Control Cubic Music dual-deck playback right from your home screen.</string>
-    <string name="widget_default_badge">CUBIC MUSIC</string>
+    <string name="widget_label_expanded">Music Stream Pro (4x2)</string>
+    <string name="widget_label_compact">Music Stream Pro (4x1)</string>
+    <string name="widget_description">Control Music Stream Pro playback and jump straight into Liked Songs, Song Radio, and recent collections.</string>
+    <string name="widget_compact_description">Compact 4x1 Music Stream Pro player with dynamic artwork tint and quick playback controls.</string>
+    <string name="widget_default_badge">MUSIC STREAM PRO</string>
     <string name="widget_default_title">Ready to Play</string>
     <string name="widget_default_subtitle">Tap to open your library</string>
+    <string name="widget_tile_liked_songs">Liked Songs</string>
+    <string name="widget_tile_song_radio">Song Radio</string>
+    <string name="widget_tile_quick_picks">Quick Picks</string>
+    <string name="widget_tile_library">Your Library</string>
     <string name="settings_assistant_title">Settings Assistant</string>
     <string name="settings_assistant_subtitle">Search any setting or apply 1-tap studio audio &amp; visual presets</string>
     <string name="settings_assistant_search_hint">Ask or search: crossfade, offline, liquid, widget, auto…</string>
@@ -177,7 +184,8 @@
     <string name="action_following">Following</string>
     <string name="action_share">Share</string>
     <string name="cd_profile_settings">Profile and settings</string>
-    <string name="cd_audio_devices">Audio and DSP settings</string>
+    <string name="cd_audio_devices">Connect to an audio device</string>
+    <string name="cd_dsp_eq">Equalizer and DSP settings</string>
     <string name="lyrics_card_title">Lyrics</string>
     <string name="lyrics_card_tap_hint">Tap or swipe up to view synced lyrics</string>
 
@@ -198,4 +206,155 @@
     <string name="sleep_timer_start">Start</string>
     <string name="sleep_timer_active_label">Pausing in</string>
     <string name="sleep_timer_off_label">Off</string>
+
+    <!-- Heart+ Bulk-Like -->
+    <string name="action_heart_plus">Heart+</string>
+    <string name="heart_plus_dialog_title">Add to Favorites</string>
+    <string name="heart_plus_confirm">Add All</string>
+    <string name="heart_plus_all_liked">All songs are already in Favorites</string>
+
+    <!-- Karaoke Lyrics & Sharing -->
+    <string name="action_share_lyrics">Share Lyrics</string>
+    <string name="lyrics_select_lines_hint">Tap lines to select (up to 6)</string>
+    <string name="lyrics_share_selected">Share</string>
+
+    <!-- Discover vs Search History Toggle -->
+    <string name="discover_toggle_discover">Discover</string>
+    <string name="discover_toggle_history">Search History</string>
+
+    <!-- 5-Band Equalizer & Bass Boost -->
+    <string name="dsp_equalizer_title">5-Band Equalizer</string>
+    <string name="dsp_equalizer_desc">Hardware EQ with studio presets and custom band tuning</string>
+    <string name="dsp_bass_boost">Bass Boost</string>
+    <string name="dsp_eq_presets">Presets</string>
+
+    <!-- Smart Shuffle, Endless Autoplay & Song Radio -->
+    <string name="action_go_to_song_radio">Go to Song Radio</string>
+    <string name="autoplay_title">Endless Autoplay</string>
+    <string name="autoplay_desc">Automatically queue related songs when your queue ends</string>
+    <string name="smart_shuffle_label">Smart Shuffle</string>
+    <string name="shuffle_label">Shuffle</string>
+
+    <!-- Spotify Home, Daily Mixes, Gestures, Output Switcher, Data Saver, Recents & Playlist Export/Import -->
+    <string name="section_recently_played">Recently played</string>
+    <string name="section_daily_mixes">Made for you</string>
+    <string name="section_jump_back_in">Jump back in</string>
+    <string name="swipe_queue_label">Add to Queue</string>
+    <string name="swipe_like_label">Favorite</string>
+    <string name="output_switcher_title">Connect to a device</string>
+    <string name="output_switcher_subtitle">Switch playback across speaker, Bluetooth, wired, or Cast outputs</string>
+    <string name="output_open_bluetooth">Bluetooth Settings</string>
+    <string name="output_open_cast">Cast &amp; Wireless Display</string>
+    <string name="data_saver_title">Data Saver</string>
+    <string name="data_saver_desc">Prefer lower-bitrate audio-only streams and skip Canvas/high-res preloads on mobile data</string>
+    <string name="library_recents_label">Recents</string>
+    <string name="recents_empty_title">No listening history yet</string>
+    <string name="recents_empty_subtitle">Songs you play appear here in chronological order.</string>
+    <string name="action_export_m3u">Export / Share M3U</string>
+    <string name="action_export_json">Export / Share JSON</string>
+    <string name="action_import_playlist_file">Import M3U / JSON Playlist</string>
+
+    <!-- Unified Spotify Track Options Bottom Sheet -->
+    <string name="track_opt_lyrics_on">On</string>
+    <string name="track_opt_add_liked">Add to Liked Songs</string>
+    <string name="track_opt_remove_liked">Remove from Liked Songs</string>
+    <string name="track_opt_add_to_playlist">Add to playlist</string>
+    <string name="track_opt_hide_in_playlist">Hide in this playlist</string>
+    <string name="track_opt_unhide_in_playlist">Unhide in this playlist</string>
+    <string name="track_opt_go_to_queue">Go to Queue</string>
+    <string name="track_opt_go_to_album">Go to album</string>
+    <string name="track_opt_go_to_artists">Go to artists</string>
+    <string name="track_opt_exclude_taste">Exclude track from your taste profile</string>
+    <string name="track_opt_include_taste">Include track in your taste profile</string>
+    <string name="track_opt_hidden_badge">Hidden</string>
+    <string name="track_opt_cancel_download">Cancel download</string>
+    <string name="track_opt_audio_engine">Audio Engine &amp; DSP</string>
+
+    <!-- Spotify Now Playing Polish: Header, Taste Exclude, Lyrics Preview & Credits -->
+    <string name="now_playing_from_source">Playing from %1$s</string>
+    <string name="cd_exclude_taste_profile">Exclude from taste profile</string>
+    <string name="cd_liked_songs">Add to or remove from Liked Songs</string>
+    <string name="lyrics_preview_title">Lyrics preview</string>
+    <string name="action_show_lyrics">Show lyrics</string>
+    <string name="credits_card_title">Credits</string>
+    <string name="action_show_all">Show all</string>
+    <string name="credits_main_artist">Main Artist</string>
+    <string name="credits_featured_artist">Featured Artist</string>
+    <string name="credits_album_label">Album</string>
+    <string name="credits_source_label">Source</string>
+    <string name="credits_dialog_close">Close</string>
+
+    <!-- Phonetic English Romanization & Universal Lyrics Search -->
+    <string name="action_romanize_en">Romanize (EN)</string>
+    <string name="action_lyrics_original">Original</string>
+    <string name="action_retry_lyrics">Retry Lyrics</string>
+    <string name="action_search_lyrics">Search Lyrics</string>
+    <string name="lyrics_search_dialog_title">Search Lyrics</string>
+    <string name="lyrics_search_title_label">Song title</string>
+    <string name="lyrics_search_artist_label">Artist name</string>
+    <string name="lyrics_search_submit">Search</string>
+
+    <!-- Playlist Cover & Details Editor -->
+    <string name="cd_playlist_cover">Playlist cover artwork</string>
+    <string name="edit_playlist_details_title">Edit playlist details</string>
+    <string name="action_edit_details">Edit details</string>
+    <string name="action_reset_collage">Reset to auto-collage</string>
+    <string name="action_reset_collage_short">Reset</string>
+    <string name="playlist_name_label">Playlist name</string>
+    <string name="playlist_description_label">Description / bio</string>
+    <string name="playlist_description_hint">Add an optional bio or mood note…</string>
+    <string name="action_save">Save</string>
+    <string name="action_close">Close</string>
+
+    <!-- Playlist Folders -->
+    <string name="folder_name_label">Folder name</string>
+    <string name="folder_name_hint">e.g. Workout, Chill, Road Trips</string>
+    <string name="move_to_folder_title">Move to folder</string>
+    <string name="action_move_to_folder">Move to folder</string>
+    <string name="action_remove_from_folder">Remove from folder</string>
+    <string name="no_folders_hint">No playlist folders yet. Create one below to group playlists.</string>
+    <string name="action_new_playlist_folder">New Playlist Folder</string>
+    <string name="action_rename_folder">Rename folder</string>
+    <string name="action_delete_folder">Delete folder</string>
+
+    <!-- Monthly Sound Capsule -->
+    <string name="sound_capsule_title">Sound Capsule</string>
+    <string name="sound_capsule_subtitle">Monthly listening time, trends, top artists &amp; peak hours</string>
+    <string name="sound_capsule_daily_trend">Daily Listening Trend</string>
+    <string name="sound_capsule_peak_time_title">Peak Listening Time</string>
+    <string name="sound_capsule_top_artists">Top 5 Artists</string>
+    <string name="sound_capsule_top_tracks">Top 5 Tracks</string>
+
+    <!-- 15s Skip & Speed Presets -->
+    <string name="action_seek_back_15s">-15s</string>
+    <string name="action_seek_forward_15s">+15s</string>
+    <string name="action_toggle_15s_mode">15s Mode</string>
+    <string name="cd_seek_back_15s">Seek backward 15 seconds</string>
+    <string name="cd_seek_forward_15s">Seek forward 15 seconds</string>
+    <string name="playback_speed_presets_title">Speed Presets</string>
+
+    <!-- Web-Parity Spotify Redesign Strings -->
+    <string name="nav_capsule">Capsule</string>
+    <string name="action_sign_in">Sign in</string>
+    <string name="now_playing_tab_overview">Now Playing &amp; Credits</string>
+    <string name="now_playing_tab_lyrics">Lyrics</string>
+    <string name="now_playing_tab_queue">Queue</string>
+    <string name="now_playing_tab_eq">EQ &amp; Audio</string>
+    <string name="library_action_create_playlist">Create Playlist</string>
+    <string name="library_action_new_folder">New Folder</string>
+    <string name="library_action_import">Import</string>
+    <string name="library_pinned_liked">Liked Songs</string>
+    <string name="library_filter_folders">Folders</string>
+
+    <!-- Live Cloud Sync (Music Stream Pro Web Parity) -->
+    <string name="cloud_sync_title">Cloud Sync</string>
+    <string name="cloud_sync_subtitle">Live two-way sync with Music Stream Pro Web</string>
+    <string name="cloud_sync_sign_in_google">Sign in with Google</string>
+    <string name="cloud_sync_sign_out">Sign out</string>
+    <string name="cloud_sync_now">Sync Now</string>
+    <string name="cloud_sync_status_live">Live synced</string>
+    <string name="cloud_sync_status_syncing">Syncing…</string>
+    <string name="cloud_sync_status_signing_in">Signing in…</string>
+    <string name="cloud_sync_status_signed_out">Not signed in</string>
+    <string name="cloud_sync_status_setup">Setup required</string>
 </resources>

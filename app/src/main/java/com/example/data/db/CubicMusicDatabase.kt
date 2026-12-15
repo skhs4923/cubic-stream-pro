@@ -34,7 +34,7 @@ import com.example.data.db.entities.SongEntity
         SearchHistoryEntity::class,
         AccountSessionEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class CubicMusicDatabase : RoomDatabase() {
@@ -74,6 +74,55 @@ abstract class CubicMusicDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration from v2 to v3:
+         * - Adds persisted `cookieHeader` column on `account_sessions`
+         * - Deduplicates any existing playlists sharing the same non-null `browseId` while preserving song mappings
+         * - Recreates `index_playlists_browseId` as a UNIQUE index
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE account_sessions ADD COLUMN cookieHeader TEXT")
+
+                // Preserve song mappings on duplicate browseId playlists by copying them to the earliest kept playlistId
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO playlist_song_map (playlistId, mediaId, position, addedAtMs)
+                    SELECT keeper.keepId, m.mediaId, m.position, m.addedAtMs
+                    FROM playlist_song_map m
+                    INNER JOIN playlists p ON m.playlistId = p.playlistId
+                    INNER JOIN (
+                        SELECT browseId, MIN(playlistId) AS keepId
+                        FROM playlists
+                        WHERE browseId IS NOT NULL
+                        GROUP BY browseId
+                        HAVING COUNT(*) > 1
+                    ) keeper ON p.browseId = keeper.browseId
+                    WHERE p.playlistId != keeper.keepId
+                    """.trimIndent(),
+                )
+
+                // Delete duplicate browseId playlist rows (keeping MIN(playlistId))
+                db.execSQL(
+                    """
+                    DELETE FROM playlists
+                    WHERE browseId IS NOT NULL
+                      AND playlistId NOT IN (
+                          SELECT MIN(playlistId)
+                          FROM playlists
+                          WHERE browseId IS NOT NULL
+                          GROUP BY browseId
+                      )
+                    """.trimIndent(),
+                )
+
+                db.execSQL("DROP INDEX IF EXISTS index_playlists_browseId")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_playlists_browseId ON playlists (browseId)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: CubicMusicDatabase? = null
 
@@ -84,7 +133,7 @@ abstract class CubicMusicDatabase : RoomDatabase() {
                     CubicMusicDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

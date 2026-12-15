@@ -152,11 +152,10 @@ class PoTokenAndSignatureEngine(
 
         val baseUrl = params["url"]?.takeIf { it.isNotBlank() } ?: return null
         val sig = params["s"]
-        val sigParam = params["sp"]?.takeIf { it.isNotBlank() } ?: "sig"
-        if (sig.isNullOrBlank()) return baseUrl
+        // Ciphered-only formats require JS signature deciphering; never append raw undeciphered `s`.
+        if (!sig.isNullOrBlank()) return null
 
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        return "$baseUrl$sep$sigParam=${URLEncoder.encode(sig, "UTF-8")}"
+        return baseUrl
     }
 
     /**
@@ -187,12 +186,12 @@ class PoTokenAndSignatureEngine(
     }
 
     /**
-     * Lightweight byte-range probe confirming the resolved audio URL is live and not 403/410-expired.
+     * Lightweight byte-range probe returning the HTTP status code (`200`/`206` on success, `403` on forbidden, `0` on network error).
      */
-    suspend fun validateStreamReachable(
+    suspend fun probeStreamStatusCode(
         url: String,
         userAgent: String,
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder()
                 .url(url)
@@ -201,12 +200,23 @@ class PoTokenAndSignatureEngine(
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                resp.code == 200 || resp.code == 206
+                resp.code
             }
         } catch (t: Throwable) {
             Timber.d(t, "Stream validation probe failed")
-            false
+            0
         }
+    }
+
+    /**
+     * Lightweight byte-range probe confirming the resolved audio URL is live and not 403/410-expired.
+     */
+    suspend fun validateStreamReachable(
+        url: String,
+        userAgent: String,
+    ): Boolean {
+        val code = probeStreamStatusCode(url, userAgent)
+        return code == 200 || code == 206
     }
 
     companion object {

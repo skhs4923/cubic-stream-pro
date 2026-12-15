@@ -30,10 +30,11 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class InnertubeHttpClient(
     private val config: InnertubeConfig = InnertubeConfig(),
-    @Suppress("UNUSED_PARAMETER") omadaBaseUrl: String = "",
+    omadaBaseUrl: String = "",
     okHttpClient: OkHttpClient? = null,
 ) {
     private val httpClient: OkHttpClient = okHttpClient ?: OkHttpClient.Builder()
+        .dns(Ipv4FirstDns())
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
@@ -41,9 +42,16 @@ class InnertubeHttpClient(
         .followSslRedirects(true)
         .build()
 
+    @Volatile
+    var dataSaverMode: Boolean = false
+
     val audiusClient = AudiusApiClient(httpClient)
     val poTokenEngine = PoTokenAndSignatureEngine(httpClient, config)
     private val newPipeFallback = NewPipeStreamFallback(httpClient)
+    private val fallbackResolver: FallbackStreamAndMetadataResolver? =
+        omadaBaseUrl.trim().takeIf { it.isNotBlank() }?.let { baseUrl ->
+            FallbackStreamAndMetadataResolver(httpClient, baseUrl)
+        }
 
     private val lastWorkingClientRef = AtomicReference(InnertubeClientType.WEB_REMIX)
     private val preferredDirectClientRef = AtomicReference<InnertubeClientType?>(null)
@@ -165,6 +173,14 @@ class InnertubeHttpClient(
             if (hasResults) {
                 lastWorkingClientRef.set(InnertubeClientType.WEB_REMIX)
                 return@withContext parsed
+            }
+        }
+
+        // Fallback to Omada/Piped search when configured before Audius
+        if (fallbackResolver != null && (filter == SearchFilter.ALL || filter == SearchFilter.SONGS)) {
+            val omadaSearch = fallbackResolver.searchViaOmada(clean)
+            if (omadaSearch.tracks.isNotEmpty()) {
+                return@withContext omadaSearch
             }
         }
 
@@ -366,7 +382,12 @@ class InnertubeHttpClient(
             put("context", buildWebRemixContext())
         }
         val (_, root) = postYtmJson("next", payload)
-        root?.let(InnertubeJsonParser::parseCommentsFromNext).orEmpty()
+        val comments = root?.let(InnertubeJsonParser::parseCommentsFromNext).orEmpty()
+        if (comments.isNotEmpty() || fallbackResolver == null) {
+            comments
+        } else {
+            fallbackResolver.fetchCommentsViaOmada(cleanId)
+        }
     }
 
     /**
@@ -455,7 +476,31 @@ class InnertubeHttpClient(
                 }
             }
 
-            // Last-resort official YouTube WebView player when all 4 direct extractors are bot-gated
+            // Optional Omada/Piped fallback when omadaBaseUrl is configured
+            if (fallbackResolver != null) {
+                tried += "OMADA"
+                val omadaCandidate = fallbackResolver.resolveStreamViaOmada(cleanYtId)
+                    ?.takeUnless { it.streamUrl in failedStreamUrls }
+                if (omadaCandidate != null) {
+                    val reachable = !validateReachability ||
+                        poTokenEngine.validateStreamReachable(omadaCandidate.streamUrl, omadaCandidate.userAgent)
+                    if (reachable) {
+                        val enriched = omadaCandidate.copy(
+                            expiresAtEpochMs = parseStreamExpireEpochMs(
+                                omadaCandidate.streamUrl,
+                                fallbackTtlMs = 4L * 60L * 60L * 1000L,
+                            ),
+                        )
+                        Timber.i("Resolved direct audio via Omada (%d kbps) for %s", enriched.bitrateBps / 1000, cleanYtId)
+                        return@withContext StreamResolutionResult.Success(
+                            primary = enriched,
+                            resolvedVia = "OMADA",
+                        )
+                    }
+                }
+            }
+
+            // Last-resort official YouTube WebView player when all direct extractors are bot-gated
             tried += InnertubeClientType.YOUTUBE_IFRAME.clientName
             val embeddableId = if (isYouTubeOEmbedAvailable(cleanYtId)) {
                 cleanYtId
@@ -486,10 +531,12 @@ class InnertubeHttpClient(
         }
 
         // Path C: Unknown non-YouTube external ID -> search YouTube Music for the original official track
+        // Filter out unintended remix/cover/live/karaoke/slowed/sped-up versions unless explicitly requested.
         if (!fallbackQuery.isNullOrBlank()) {
             tried += "YTM_ORIGINAL_LOOKUP"
-            val match = search(fallbackQuery, SearchFilter.SONGS).tracks.firstOrNull {
-                AudiusApiClient.isLikelyYouTubeVideoId(it.mediaId)
+            val match = search(fallbackQuery, SearchFilter.SONGS).tracks.firstOrNull { candidate ->
+                AudiusApiClient.isLikelyYouTubeVideoId(candidate.mediaId) &&
+                    !isUnintendedVariantTitle(candidate.title, fallbackQuery)
             }
             if (match != null) {
                 return@withContext resolveAudioStream(
@@ -682,6 +729,9 @@ class InnertubeHttpClient(
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     Timber.w("Direct /player (%s) returned HTTP %d for %s", clientType.clientName, resp.code, videoId)
+                    if (resp.code == 403) {
+                        markClientFailedWith403(clientType)
+                    }
                     return null
                 }
                 val root = JSONObject(resp.body?.string().orEmpty())
@@ -712,16 +762,28 @@ class InnertubeHttpClient(
                         mimeType = mime.substringBefore(';'),
                         bitrateBps = bitrate,
                         clientType = clientType,
-                        expiresAtEpochMs = System.currentTimeMillis() + 5L * 60L * 60L * 1000L,
+                        expiresAtEpochMs = parseStreamExpireEpochMs(streamUrl),
                         userAgent = spec.userAgent,
                     )
                 }
-                // Try highest bitrate streams first; skip previously failed URLs and verify with EXACT client UA
-                for (candidate in candidates.sortedByDescending { it.bitrateBps }) {
+                // Order audio candidates: Data Saver prefers <= 96 kbps streams; standard prefers highest bitrate
+                var saw403Probe = false
+                for (candidate in orderAudioCandidates(candidates, preferLowBitrate = dataSaverMode)) {
                     if (candidate.streamUrl in failedStreamUrls) continue
-                    if (!validateReachability || poTokenEngine.validateStreamReachable(candidate.streamUrl, spec.userAgent)) {
+                    if (!validateReachability) {
                         return candidate
                     }
+                    val probeCode = poTokenEngine.probeStreamStatusCode(candidate.streamUrl, spec.userAgent)
+                    if (probeCode == 200 || probeCode == 206) {
+                        return candidate
+                    }
+                    if (probeCode == 403) {
+                        saw403Probe = true
+                        markStreamUrlFailed(candidate.streamUrl)
+                    }
+                }
+                if (saw403Probe) {
+                    markClientFailedWith403(clientType)
                 }
                 Timber.w("All audio formats from %s failed reachability probe for %s", clientType.clientName, videoId)
                 null
@@ -729,6 +791,28 @@ class InnertubeHttpClient(
         } catch (t: Throwable) {
             Timber.d(t, "Direct YouTube /player (%s) unavailable for %s", clientType.clientName, videoId)
             null
+        }
+    }
+
+    internal fun parseStreamExpireEpochMs(
+        streamUrl: String,
+        fallbackTtlMs: Long = 5L * 60L * 60L * 1000L,
+    ): Long {
+        val expireSec = EXPIRE_PARAM_REGEX.find(streamUrl)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        if (expireSec != null && expireSec > 1_000_000_000L) {
+            val epochMs = expireSec * 1000L
+            if (epochMs > System.currentTimeMillis() - 60_000L) {
+                return epochMs
+            }
+        }
+        return System.currentTimeMillis() + fallbackTtlMs
+    }
+
+    internal fun isUnintendedVariantTitle(title: String, query: String): Boolean {
+        val lowerTitle = title.lowercase()
+        val lowerQuery = query.lowercase()
+        return VARIANT_PATTERNS.any { (pattern, queryCheck) ->
+            pattern.containsMatchIn(lowerTitle) && !queryCheck.containsMatchIn(lowerQuery)
         }
     }
 
@@ -830,5 +914,26 @@ class InnertubeHttpClient(
             "com.google.android.apps.youtube.music/8.05.51 (Linux; U; Android 14) gzip"
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        private val EXPIRE_PARAM_REGEX = Regex("[?&]expire=(\\d+)")
+        private val VARIANT_PATTERNS: List<Pair<Regex, Regex>> = listOf(
+            Regex("\\bremix\\b") to Regex("\\bremix\\b"),
+            Regex("\\bcover\\b") to Regex("\\bcover\\b"),
+            Regex("\\blive\\b") to Regex("\\blive\\b"),
+            Regex("\\bkaraoke\\b") to Regex("\\bkaraoke\\b"),
+            Regex("\\bslowed\\b") to Regex("\\bslowed\\b"),
+            Regex("\\bsped[\\s-]*up\\b") to Regex("\\bsped[\\s-]*up\\b"),
+        )
+        internal fun orderAudioCandidates(
+            candidates: List<StreamSourceCandidate>,
+            preferLowBitrate: Boolean,
+        ): List<StreamSourceCandidate> {
+            if (!preferLowBitrate) {
+                return candidates.sortedByDescending { it.bitrateBps }
+            }
+            // Data Saver: prefer efficient 48-96 kbps streams first, then any remaining ascending by bitrate
+            val sweetSpot = candidates.filter { it.bitrateBps in 40_000..96_000 }.sortedBy { it.bitrateBps }
+            val remaining = candidates.filterNot { it in sweetSpot }.sortedBy { it.bitrateBps }
+            return sweetSpot + remaining
+        }
     }
 }

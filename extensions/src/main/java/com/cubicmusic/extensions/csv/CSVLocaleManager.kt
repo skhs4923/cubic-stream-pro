@@ -98,14 +98,91 @@ object CSVLocaleManager {
     }
 
     fun detectDelimiter(headerLine: String): Char {
-        val commas = headerLine.count { it == ',' }
-        val semicolons = headerLine.count { it == ';' }
-        val tabs = headerLine.count { it == '\t' }
+        var inQuotes = false
+        var commas = 0
+        var semicolons = 0
+        var tabs = 0
+        var i = 0
+        while (i < headerLine.length) {
+            val ch = headerLine[i]
+            when {
+                ch == '"' -> {
+                    if (inQuotes && i + 1 < headerLine.length && headerLine[i + 1] == '"') {
+                        i++
+                    } else {
+                        inQuotes = !inQuotes
+                    }
+                }
+                !inQuotes && ch == ',' -> commas++
+                !inQuotes && ch == ';' -> semicolons++
+                !inQuotes && ch == '\t' -> tabs++
+                !inQuotes && (ch == '\n' || ch == '\r') -> break
+            }
+            i++
+        }
         return when {
             semicolons > commas && semicolons >= tabs -> ';'
             tabs > commas && tabs > semicolons -> '\t'
             else -> ','
         }
+    }
+
+    /**
+     * RFC-4180 compliant logical CSV record parser supporting multi-line quoted values,
+     * escaped quotes (`""`), CRLF/LF endings, and embedded delimiters.
+     */
+    fun parseCsvRecords(rawCsv: String, delimiter: Char): List<List<String>> {
+        if (rawCsv.isBlank()) return emptyList()
+        val records = mutableListOf<List<String>>()
+        var currentRow = mutableListOf<String>()
+        val currentField = StringBuilder()
+        var inQuotes = false
+        var fieldHadQuotes = false
+        var i = 0
+
+        fun finishField() {
+            currentRow += currentField.toString().trim()
+            currentField.setLength(0)
+            fieldHadQuotes = false
+        }
+
+        fun finishRow() {
+            if (currentRow.isNotEmpty() || currentField.isNotEmpty() || fieldHadQuotes) {
+                finishField()
+                if (currentRow.any { it.isNotBlank() }) {
+                    records += currentRow
+                }
+                currentRow = mutableListOf()
+            }
+        }
+
+        while (i < rawCsv.length) {
+            val ch = rawCsv[i]
+            when {
+                ch == '"' -> {
+                    if (inQuotes && i + 1 < rawCsv.length && rawCsv[i + 1] == '"') {
+                        currentField.append('"')
+                        i++
+                    } else {
+                        inQuotes = !inQuotes
+                        fieldHadQuotes = true
+                    }
+                }
+                ch == delimiter && !inQuotes -> {
+                    finishField()
+                }
+                (ch == '\r' || ch == '\n') && !inQuotes -> {
+                    if (ch == '\r' && i + 1 < rawCsv.length && rawCsv[i + 1] == '\n') {
+                        i++
+                    }
+                    finishRow()
+                }
+                else -> currentField.append(ch)
+            }
+            i++
+        }
+        finishRow()
+        return records
     }
 
     /**
@@ -139,11 +216,24 @@ object CSVLocaleManager {
         return cells
     }
 
-    fun parseDurationToMs(raw: String?): Long? {
+    fun isMillisecondsDurationHeader(rawHeader: String?): Boolean {
+        if (rawHeader.isNullOrBlank()) return false
+        val norm = normalizeHeaderName(rawHeader)
+        return norm.contains("(ms)") ||
+            norm.endsWith("_ms") ||
+            norm.endsWith(" ms") ||
+            norm.contains("millis")
+    }
+
+    fun parseDurationToMs(raw: String?, isMillisecondsColumn: Boolean = false): Long? {
         val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         // Milliseconds or plain seconds
         clean.toLongOrNull()?.let { numeric ->
-            return if (numeric > 10_000L) numeric else numeric * 1000L
+            return when {
+                isMillisecondsColumn -> numeric
+                numeric > 10_000L -> numeric
+                else -> numeric * 1000L
+            }
         }
         // mm:ss or hh:mm:ss
         val parts = clean.split(":").mapNotNull { it.toLongOrNull() }

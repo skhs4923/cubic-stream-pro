@@ -77,12 +77,16 @@ import androidx.compose.ui.unit.dp
 import com.cubicmusic.innertube.InnertubeAlbumSummary
 import com.cubicmusic.innertube.InnertubeTrack
 import com.example.R
+import com.example.data.AudioTrack
+import com.example.data.TrackSource
 import com.example.data.db.entities.DownloadEntryEntity
 import com.example.data.db.entities.DownloadStatus
 import com.example.playback.ActiveDownloadState
 import com.example.ui.OnlineCollectionType
 import com.example.ui.OnlineCollectionUiState
+import com.example.ui.components.BulkLikeProgress
 import com.example.ui.components.DownloadDropdownMenuItem
+import com.example.ui.components.HeartPlusActionButton
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackDownloadVisualState
 import com.example.ui.components.formatDurationMs
@@ -106,6 +110,8 @@ fun OnlineCollectionDetailView(
     activeDownloads: Map<String, ActiveDownloadState> = emptyMap(),
     downloadEntries: Map<String, DownloadEntryEntity> = emptyMap(),
     isDownloadsPaused: Boolean = false,
+    followedArtistIds: Set<String> = emptySet(),
+    onToggleFollowArtist: (String, String?) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onPlayTrackList: (List<InnertubeTrack>, Int) -> Unit,
     onPlayNext: (InnertubeTrack) -> Unit,
@@ -119,6 +125,10 @@ fun OnlineCollectionDetailView(
     onCancelCollectionDownloads: (Collection<String>) -> Unit,
     onRemoveAllCollectionDownloads: (Collection<String>) -> Unit,
     onOpenAlbum: (InnertubeAlbumSummary) -> Unit,
+    favoriteMediaIds: Set<String> = emptySet(),
+    bulkLikeProgress: BulkLikeProgress? = null,
+    onBulkLikeTracks: (List<AudioTrack>) -> Unit = {},
+    onOpenTrackOptions: ((AudioTrack) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     BackHandler { onBack() }
@@ -131,6 +141,8 @@ fun OnlineCollectionDetailView(
             relatedTracks = relatedTracks,
             activeDownloads = activeDownloads,
             downloadEntries = downloadEntries,
+            followedArtistIds = followedArtistIds,
+            onToggleFollowArtist = onToggleFollowArtist,
             onBack = onBack,
             onPlayTrackList = onPlayTrackList,
             onPlayNext = onPlayNext,
@@ -139,6 +151,7 @@ fun OnlineCollectionDetailView(
             onRemoveDownload = onRemoveDownload,
             onCancelDownload = onCancelDownload,
             onOpenAlbum = onOpenAlbum,
+            onOpenTrackOptions = onOpenTrackOptions,
             modifier = modifier,
         )
     } else {
@@ -161,6 +174,10 @@ fun OnlineCollectionDetailView(
             onResumeDownloads = onResumeDownloads,
             onCancelCollectionDownloads = onCancelCollectionDownloads,
             onRemoveAllCollectionDownloads = onRemoveAllCollectionDownloads,
+            favoriteMediaIds = favoriteMediaIds,
+            bulkLikeProgress = bulkLikeProgress,
+            onBulkLikeTracks = onBulkLikeTracks,
+            onOpenTrackOptions = onOpenTrackOptions,
             modifier = modifier,
         )
     }
@@ -186,6 +203,10 @@ private fun OnlineAlbumOrPlaylistDetailView(
     onResumeDownloads: () -> Unit,
     onCancelCollectionDownloads: (Collection<String>) -> Unit,
     onRemoveAllCollectionDownloads: (Collection<String>) -> Unit,
+    favoriteMediaIds: Set<String> = emptySet(),
+    bulkLikeProgress: BulkLikeProgress? = null,
+    onBulkLikeTracks: (List<AudioTrack>) -> Unit = {},
+    onOpenTrackOptions: ((AudioTrack) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -335,6 +356,28 @@ private fun OnlineAlbumOrPlaylistDetailView(
                                 }
                             }
 
+                            HeartPlusActionButton(
+                                tracks = remember(collection.tracks, collection.title) {
+                                    collection.tracks.map { yt ->
+                                        AudioTrack(
+                                            mediaId = yt.mediaId,
+                                            uri = "ytm://${yt.mediaId}",
+                                            title = yt.title,
+                                            artist = yt.artists.joinToString(", ").ifBlank { "Unknown Artist" },
+                                            album = yt.album ?: collection.title,
+                                            durationMs = yt.durationMs,
+                                            artworkUri = yt.thumbnailUrl,
+                                            source = TrackSource.PLAYLIST,
+                                        )
+                                    }
+                                },
+                                favoriteMediaIds = favoriteMediaIds,
+                                bulkLikeProgress = bulkLikeProgress,
+                                onConfirmBulkLike = onBulkLikeTracks,
+                                compact = true,
+                                testTag = "online_collection_heart_plus_button",
+                            )
+
                             IconButton(
                                 onClick = { isSavedInLibrary = !isSavedInLibrary },
                                 modifier = Modifier.testTag("online_collection_save_button"),
@@ -392,7 +435,7 @@ private fun OnlineAlbumOrPlaylistDetailView(
                                                 type = "text/plain"
                                                 putExtra(
                                                     Intent.EXTRA_TEXT,
-                                                    "Check out ${collection.title} (${collection.subtitle}) on Cubic Music",
+                                                    "Check out ${collection.title} (${collection.subtitle}) on Music Stream Pro",
                                                 )
                                             }
                                             runCatching {
@@ -538,6 +581,9 @@ private fun OnlineAlbumOrPlaylistDetailView(
                     onDownload = { onDownloadTrack(track) },
                     onRemoveDownload = { onRemoveDownload(track.mediaId) },
                     onCancelDownload = { onCancelDownload(track.mediaId) },
+                    onOpenTrackOptions = onOpenTrackOptions?.let { opener ->
+                        { opener(track.toAudioTrackPreview(TrackSource.PLAYLIST)) }
+                    },
                 )
             }
         }
@@ -552,6 +598,8 @@ private fun OnlineArtistPageView(
     relatedTracks: List<InnertubeTrack>,
     activeDownloads: Map<String, ActiveDownloadState>,
     downloadEntries: Map<String, DownloadEntryEntity>,
+    followedArtistIds: Set<String>,
+    onToggleFollowArtist: (String, String?) -> Unit,
     onBack: () -> Unit,
     onPlayTrackList: (List<InnertubeTrack>, Int) -> Unit,
     onPlayNext: (InnertubeTrack) -> Unit,
@@ -560,12 +608,13 @@ private fun OnlineArtistPageView(
     onRemoveDownload: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
     onOpenAlbum: (InnertubeAlbumSummary) -> Unit,
+    onOpenTrackOptions: ((AudioTrack) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val bgColor = MaterialTheme.colorScheme.background
     var palette by remember(collection.artworkUrl) { mutableStateOf<ArtworkPaletteColors?>(null) }
-    var isFollowing by rememberSaveable(collection.browseId) { mutableStateOf(false) }
+    val isFollowing = followedArtistIds.contains(collection.browseId)
     var notificationsOn by rememberSaveable(collection.browseId) { mutableStateOf(false) }
     var selectedTab by rememberSaveable(collection.browseId) { mutableStateOf(ArtistPageTab.SONGS) }
 
@@ -664,7 +713,7 @@ private fun OnlineArtistPageView(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { isFollowing = !isFollowing }
+                                    .clickable { onToggleFollowArtist(collection.browseId, collection.title) }
                                     .testTag("artist_follow_button"),
                             ) {
                                 Text(
@@ -690,7 +739,7 @@ private fun OnlineArtistPageView(
                                 onClick = {
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "Listen to ${collection.title} on Cubic Music")
+                                        putExtra(Intent.EXTRA_TEXT, "Listen to ${collection.title} on Music Stream Pro")
                                     }
                                     runCatching {
                                         context.startActivity(Intent.createChooser(shareIntent, "Share artist"))
@@ -708,7 +757,7 @@ private fun OnlineArtistPageView(
 
                         Box(
                             modifier = Modifier
-                                .size(50.dp)
+                                .size(56.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary)
                                 .clickable(enabled = collection.tracks.isNotEmpty()) {
@@ -884,6 +933,9 @@ private fun OnlineArtistPageView(
                                 onDownload = { onDownloadTrack(track) },
                                 onRemoveDownload = { onRemoveDownload(track.mediaId) },
                                 onCancelDownload = { onCancelDownload(track.mediaId) },
+                                onOpenTrackOptions = onOpenTrackOptions?.let { opener ->
+                                    { opener(track.toAudioTrackPreview(TrackSource.ALBUM)) }
+                                },
                             )
                         }
                     }
@@ -1004,6 +1056,9 @@ private fun OnlineArtistPageView(
                                 onDownload = { onDownloadTrack(track) },
                                 onRemoveDownload = { onRemoveDownload(track.mediaId) },
                                 onCancelDownload = { onCancelDownload(track.mediaId) },
+                                onOpenTrackOptions = onOpenTrackOptions?.let { opener ->
+                                    { opener(track.toAudioTrackPreview(TrackSource.QUICK_PICKS)) }
+                                },
                             )
                         }
                     }
@@ -1012,6 +1067,17 @@ private fun OnlineArtistPageView(
         }
     }
 }
+
+fun InnertubeTrack.toAudioTrackPreview(source: TrackSource = TrackSource.SEARCH): AudioTrack = AudioTrack(
+    mediaId = mediaId,
+    uri = "https://music.youtube.com/watch?v=$mediaId",
+    title = title,
+    artist = artists.joinToString(", ").ifBlank { "Unknown Artist" },
+    album = album ?: "YouTube Music",
+    durationMs = durationMs,
+    artworkUri = thumbnailUrl,
+    source = source,
+)
 
 @Composable
 fun BorderlessOnlineTrackRow(
@@ -1026,6 +1092,7 @@ fun BorderlessOnlineTrackRow(
     onDownload: () -> Unit,
     onRemoveDownload: () -> Unit,
     onCancelDownload: () -> Unit,
+    onOpenTrackOptions: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1125,7 +1192,13 @@ fun BorderlessOnlineTrackRow(
 
         Box {
             IconButton(
-                onClick = { menuExpanded = true },
+                onClick = {
+                    if (onOpenTrackOptions != null) {
+                        onOpenTrackOptions()
+                    } else {
+                        menuExpanded = true
+                    }
+                },
                 modifier = Modifier.testTag("online_track_menu_${track.mediaId}"),
             ) {
                 Icon(

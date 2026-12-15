@@ -1,6 +1,6 @@
 {
-  "name": "Cubic Music",
-  "description": "Production-ready native Android music player with dual-player crossfade & gapless Media3 audio engine, local MediaStore scanning, DSP controls, and multi-module Innertube/Extensions architecture.",
+  "name": "Music Stream Pro",
+  "description": "Spotify-inspired native Android music streaming player with dual-player crossfade & gapless Media3 audio engine, IPv4-first Innertube fallback, offline caching, 5-band EQ, Daily Mixes, and M3U/JSON playlists.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

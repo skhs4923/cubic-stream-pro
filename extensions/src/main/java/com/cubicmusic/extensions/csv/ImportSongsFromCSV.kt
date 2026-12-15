@@ -24,7 +24,11 @@ data class CsvImportProgress(
     val currentTrackTitle: String,
     val isCompleted: Boolean,
     val matchedTracks: List<InnertubeTrack> = emptyList(),
+    val resolvedViaFallbackCount: Int = 0,
 ) {
+    val resolvedViaFallback: Boolean
+        get() = resolvedViaFallbackCount > 0
+
     val progressFraction: Float
         get() = if (totalRows <= 0) 1f else (processedRows.toFloat() / totalRows.toFloat()).coerceIn(0f, 1f)
 }
@@ -36,29 +40,37 @@ data class CsvImportProgress(
 class ImportSongsFromCSV(
     private val innertubeClient: InnertubeHttpClient,
 ) {
+    private data class MatchedCsvTrack(
+        val track: InnertubeTrack,
+        val resolvedViaFallback: Boolean,
+    )
+
     fun parseCsvStream(
         inputStream: InputStream,
         defaultPlaylistName: String = "Imported CSV Playlist",
     ): Pair<CsvFormatType, List<CsvImportRow>> {
-        val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8))
-        val nonEmptyLines = reader.lineSequence()
-            .map { it.trimEnd('\r', '\n') }
-            .filter { it.isNotBlank() }
-            .toList()
-
-        if (nonEmptyLines.isEmpty()) {
+        val rawCsv = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).readText()
+        if (rawCsv.isBlank()) {
             return CsvFormatType.CUBIC_NATIVE to emptyList()
         }
 
-        val headerLine = nonEmptyLines.first()
-        val delimiter = CSVLocaleManager.detectDelimiter(headerLine)
-        val rawHeaders = CSVLocaleManager.splitCsvRow(headerLine, delimiter)
+        val delimiter = CSVLocaleManager.detectDelimiter(rawCsv)
+        val records = CSVLocaleManager.parseCsvRecords(rawCsv, delimiter)
+        if (records.isEmpty()) {
+            return CsvFormatType.CUBIC_NATIVE to emptyList()
+        }
+
+        val rawHeaders = records.first()
         val columnMap = CSVLocaleManager.mapHeaders(rawHeaders)
         val format = CSVLocaleManager.detectFormat(rawHeaders, columnMap)
+        val durationColIdx = columnMap[CanonicalCsvColumn.DURATION]
+        val isMillisecondsColumn = durationColIdx?.let { idx ->
+            CSVLocaleManager.isMillisecondsDurationHeader(rawHeaders.getOrNull(idx))
+        } ?: false
 
         val rows = mutableListOf<CsvImportRow>()
-        for (i in 1 until nonEmptyLines.size) {
-            val cols = CSVLocaleManager.splitCsvRow(nonEmptyLines[i], delimiter)
+        for (i in 1 until records.size) {
+            val cols = records[i]
             val title = columnMap[CanonicalCsvColumn.TITLE]?.let { cols.getOrNull(it) }.orEmpty().trim()
             if (title.isEmpty()) continue
 
@@ -69,7 +81,8 @@ class ImportSongsFromCSV(
             val playlistName = columnMap[CanonicalCsvColumn.PLAYLIST_NAME]?.let { cols.getOrNull(it) }
                 ?.takeIf { it.isNotBlank() } ?: defaultPlaylistName
             val durationMs = CSVLocaleManager.parseDurationToMs(
-                columnMap[CanonicalCsvColumn.DURATION]?.let { cols.getOrNull(it) },
+                raw = durationColIdx?.let { cols.getOrNull(it) },
+                isMillisecondsColumn = isMillisecondsColumn,
             )
             val thumb = columnMap[CanonicalCsvColumn.THUMBNAIL_URL]?.let { cols.getOrNull(it) }?.takeIf { it.isNotBlank() }
 
@@ -119,6 +132,7 @@ class ImportSongsFromCSV(
 
         val matched = mutableListOf<InnertubeTrack>()
         var failed = 0
+        var fallbackCount = 0
 
         rows.forEachIndexed { index, row ->
             emit(
@@ -131,17 +145,22 @@ class ImportSongsFromCSV(
                     failedCount = failed,
                     currentTrackTitle = "${row.title} — ${row.artists}",
                     isCompleted = false,
+                    resolvedViaFallbackCount = fallbackCount,
                 ),
             )
 
-            val resolvedTrack = matchSingleRow(row)
-            if (resolvedTrack != null) {
-                matched += resolvedTrack
+            val resolved = matchSingleRow(row)
+            if (resolved != null) {
+                matched += resolved.track
+                if (resolved.resolvedViaFallback) {
+                    fallbackCount++
+                }
             } else {
                 failed++
             }
         }
 
+        val summarySuffix = if (fallbackCount > 0) ", $fallbackCount via fallback" else ""
         emit(
             CsvImportProgress(
                 playlistName = playlistName,
@@ -150,24 +169,28 @@ class ImportSongsFromCSV(
                 processedRows = rows.size,
                 matchedCount = matched.size,
                 failedCount = failed,
-                currentTrackTitle = "Import complete (${matched.size}/${rows.size} matched)",
+                currentTrackTitle = "Import complete (${matched.size}/${rows.size} matched$summarySuffix)",
                 isCompleted = true,
                 matchedTracks = matched.distinctBy { it.mediaId },
+                resolvedViaFallbackCount = fallbackCount,
             ),
         )
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun matchSingleRow(row: CsvImportRow): InnertubeTrack? {
+    private suspend fun matchSingleRow(row: CsvImportRow): MatchedCsvTrack? {
         // 1. Direct valid 11-char YouTube mediaId from native Cubic CSV
         val directId = row.mediaId?.trim()
         if (directId != null && directId.length == 11 && directId.matches(Regex("^[A-Za-z0-9_-]{11}$"))) {
-            return InnertubeTrack(
-                mediaId = directId,
-                title = row.title,
-                artists = row.artists.split(",", ";").map { it.trim() }.filter { it.isNotEmpty() },
-                album = row.album,
-                durationMs = row.durationMs ?: 0L,
-                thumbnailUrl = row.thumbnailUrl,
+            return MatchedCsvTrack(
+                track = InnertubeTrack(
+                    mediaId = directId,
+                    title = row.title,
+                    artists = row.artists.split(",", ";").map { it.trim() }.filter { it.isNotEmpty() },
+                    album = row.album,
+                    durationMs = row.durationMs ?: 0L,
+                    thumbnailUrl = row.thumbnailUrl,
+                ),
+                resolvedViaFallback = false,
             )
         }
 
@@ -175,10 +198,13 @@ class ImportSongsFromCSV(
         val searchQuery = "${row.title} ${row.artists}".trim()
         return try {
             val result = innertubeClient.search(searchQuery, SearchFilter.SONGS)
-            val best = result.tracks.firstOrNull()
-            best?.copy(
-                album = best.album ?: row.album,
-                thumbnailUrl = best.thumbnailUrl ?: row.thumbnailUrl,
+            val best = result.tracks.firstOrNull() ?: return null
+            MatchedCsvTrack(
+                track = best.copy(
+                    album = best.album ?: row.album,
+                    thumbnailUrl = best.thumbnailUrl ?: row.thumbnailUrl,
+                ),
+                resolvedViaFallback = result.resolvedViaFallback,
             )
         } catch (t: Throwable) {
             Timber.w(t, "CSV row match failed for %s", searchQuery)

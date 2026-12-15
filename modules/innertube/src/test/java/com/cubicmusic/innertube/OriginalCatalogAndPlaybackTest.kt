@@ -276,4 +276,46 @@ class OriginalCatalogAndPlaybackTest {
         testClient.markStreamUrlFailed(staleUrl)
         assertTrue(testClient.isStreamUrlFailed(staleUrl))
     }
+
+    @Test
+    fun dataSaverOrdersLowerBitrateAudioCandidatesFirst() {
+        val expiresAt = System.currentTimeMillis() + 3_600_000L
+        val highBitrate = StreamSourceCandidate(
+            mediaId = "vid1",
+            streamUrl = "https://example.com/256k.webm",
+            mimeType = "audio/webm",
+            bitrateBps = 256_000,
+            clientType = InnertubeClientType.ANDROID_VR,
+            expiresAtEpochMs = expiresAt,
+        )
+        val mediumBitrate = StreamSourceCandidate(
+            mediaId = "vid1",
+            streamUrl = "https://example.com/128k.m4a",
+            mimeType = "audio/mp4",
+            bitrateBps = 128_000,
+            clientType = InnertubeClientType.ANDROID_VR,
+            expiresAtEpochMs = expiresAt,
+        )
+        val saverBitrate = StreamSourceCandidate(
+            mediaId = "vid1",
+            streamUrl = "https://example.com/64k.webm",
+            mimeType = "audio/webm",
+            bitrateBps = 64_000,
+            clientType = InnertubeClientType.ANDROID_VR,
+            expiresAtEpochMs = expiresAt,
+        )
+
+        val standardOrder = InnertubeHttpClient.orderAudioCandidates(
+            candidates = listOf(saverBitrate, highBitrate, mediumBitrate),
+            preferLowBitrate = false,
+        )
+        assertEquals(256_000, standardOrder.first().bitrateBps)
+
+        val saverOrder = InnertubeHttpClient.orderAudioCandidates(
+            candidates = listOf(highBitrate, mediumBitrate, saverBitrate),
+            preferLowBitrate = true,
+        )
+        assertEquals(64_000, saverOrder.first().bitrateBps)
+    }
 }
+

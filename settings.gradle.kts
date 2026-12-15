@@ -23,7 +23,7 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Cubic Music"
+rootProject.name = "Music Stream Pro"
 
 include(":app")
 include(":modules:innertube")

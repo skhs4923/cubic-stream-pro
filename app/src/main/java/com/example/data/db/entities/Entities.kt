@@ -83,7 +83,7 @@ data class SongEntity(
 @Entity(
     tableName = "playlists",
     indices = [
-        Index(value = ["browseId"]),
+        Index(value = ["browseId"], unique = true),
         Index(value = ["name"]),
     ],
 )
@@ -216,6 +216,7 @@ data class AccountSessionEntity(
     val authUser: String = "0",
     val pageId: String? = null,
     val avatarUrl: String? = null,
+    val cookieHeader: String? = null,
     val isActive: Boolean = true,
     val isUserLoggedOut: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis(),

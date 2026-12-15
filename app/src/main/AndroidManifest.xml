@@ -56,7 +56,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-            <!-- Allow opening audio files directly with Cubic Music -->
+            <!-- Allow opening audio files directly with Music Stream Pro -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -84,10 +84,11 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- Cubic Music Homescreen Playback Control Widget -->
+        <!-- Music Stream Pro Homescreen Playback Control Widget (4x2 Expanded, auto-resizes to 4x1 Compact) -->
         <receiver
             android:name=".widget.CubicMusicWidgetProvider"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_label_expanded">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.example.widget.ACTION_TOGGLE_PLAY_PAUSE" />
@@ -97,6 +98,22 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/cubic_music_widget_info" />
+        </receiver>
+
+        <!-- Music Stream Pro Compact 4x1 Homescreen Widget (also auto-expands if resized taller) -->
+        <receiver
+            android:name=".widget.CubicMusicCompactWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_label_compact">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_TOGGLE_PLAY_PAUSE" />
+                <action android:name="com.example.widget.ACTION_SKIP_NEXT" />
+                <action android:name="com.example.widget.ACTION_SKIP_PREV" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/cubic_music_widget_compact_info" />
         </receiver>
 
     </application>

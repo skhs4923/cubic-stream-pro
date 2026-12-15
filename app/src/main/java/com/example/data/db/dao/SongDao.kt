@@ -24,6 +24,9 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE mediaId = :mediaId LIMIT 1")
     suspend fun getSongById(mediaId: String): SongEntity?
 
+    @Query("SELECT * FROM songs WHERE mediaId IN (:mediaIds)")
+    suspend fun getSongsByIds(mediaIds: List<String>): List<SongEntity>
+
     @Query("SELECT * FROM songs")
     suspend fun getAllSongsSnapshot(): List<SongEntity>
 
@@ -71,7 +74,11 @@ interface SongDao {
     suspend fun upsertPreservingUserState(incoming: List<SongEntity>) {
         if (incoming.isEmpty()) return
         val dedupedIncoming = incoming.associateBy { it.mediaId }.values.toList()
-        val existingById = getAllSongsSnapshot().associateBy { it.mediaId }
+        val existingById = dedupedIncoming
+            .map { it.mediaId }
+            .chunked(500)
+            .flatMap { chunk -> getSongsByIds(chunk) }
+            .associateBy { it.mediaId }
         val toInsert = mutableListOf<SongEntity>()
         val toUpdate = mutableListOf<SongEntity>()
 
@@ -122,6 +129,20 @@ interface SongDao {
         """,
     )
     suspend fun setFavorite(mediaId: String, isFavorite: Boolean, timestampMs: Long = System.currentTimeMillis())
+
+    @Query(
+        """
+        UPDATE songs
+        SET isFavorite = :isFavorite,
+            favoriteAtMs = CASE WHEN :isFavorite = 1 THEN :timestampMs ELSE NULL END
+        WHERE mediaId IN (:mediaIds)
+        """,
+    )
+    suspend fun bulkSetFavorite(
+        mediaIds: List<String>,
+        isFavorite: Boolean = true,
+        timestampMs: Long = System.currentTimeMillis(),
+    )
 
     @Query(
         """

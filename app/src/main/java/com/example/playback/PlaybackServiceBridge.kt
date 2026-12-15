@@ -3,6 +3,7 @@ package com.example.playback
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.ContextCompat
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.data.AudioTrack
@@ -20,7 +21,8 @@ import timber.log.Timber
 
 /**
  * Coordinates lifecycle-safe binding between UI ViewModels and [PlayerServiceModern],
- * keeping a reactive [PlaybackUiState] stream and ensuring the Media3 service is started on demand.
+ * keeping a reactive [PlaybackUiState] stream and ensuring the Media3 service is started
+ * and promoted to a foreground service on demand so background/screen-off playback never stops.
  */
 object PlaybackServiceBridge {
 
@@ -34,25 +36,53 @@ object PlaybackServiceBridge {
 
     private var activeEngine: DualPlayerCrossfadeController? = null
     private var collectJob: Job? = null
+    private var connectJob: Job? = null
     private var mediaController: MediaController? = null
     private val pendingCommands = mutableListOf<(DualPlayerCrossfadeController) -> Unit>()
 
+    fun ensureForegroundServiceStarted(context: Context) {
+        val appContext = context.applicationContext
+        val serviceIntent = Intent(appContext, PlayerServiceModern::class.java)
+        try {
+            ContextCompat.startForegroundService(appContext, serviceIntent)
+        } catch (t: Throwable) {
+            Timber.w(t, "startForegroundService failed; falling back to startService")
+            runCatching { appContext.startService(serviceIntent) }
+                .onFailure { Timber.e(it, "Failed to start PlayerServiceModern") }
+        }
+    }
+
     fun ensureConnected(context: Context) {
         val appContext = context.applicationContext
-        if (mediaController != null) return
-        bridgeScope.launch {
+        val existing = mediaController
+        if (existing != null && existing.isConnected) return
+        if (existing != null && !existing.isConnected) {
+            runCatching { existing.release() }
+            mediaController = null
+        }
+        if (connectJob?.isActive == true) return
+        connectJob = bridgeScope.launch {
             try {
                 val token = SessionToken(appContext, ComponentName(appContext, PlayerServiceModern::class.java))
-                val controller = MediaController.Builder(appContext, token).buildAsync().await()
+                val controller = MediaController.Builder(appContext, token)
+                    .setListener(
+                        object : MediaController.Listener {
+                            override fun onDisconnected(controller: MediaController) {
+                                if (mediaController === controller) {
+                                    mediaController = null
+                                }
+                                Timber.d("MediaController disconnected from PlayerServiceModern")
+                            }
+                        },
+                    )
+                    .buildAsync()
+                    .await()
                 mediaController = controller
                 Timber.d("Connected MediaController to PlayerServiceModern")
             } catch (t: Throwable) {
-                Timber.w(t, "Falling back to direct service start for PlayerServiceModern")
-                try {
-                    appContext.startService(Intent(appContext, PlayerServiceModern::class.java))
-                } catch (e: Throwable) {
-                    Timber.e(e, "Failed to start PlayerServiceModern")
-                }
+                mediaController = null
+                Timber.w(t, "Falling back to foreground service start for PlayerServiceModern")
+                ensureForegroundServiceStarted(appContext)
             }
         }
     }
@@ -80,13 +110,21 @@ object PlaybackServiceBridge {
         }
     }
 
-    fun dispatch(context: Context, action: (DualPlayerCrossfadeController) -> Unit) {
+    fun dispatch(
+        context: Context,
+        promoteForeground: Boolean = true,
+        action: (DualPlayerCrossfadeController) -> Unit,
+    ) {
+        val appContext = context.applicationContext
+        if (promoteForeground) {
+            ensureForegroundServiceStarted(appContext)
+        }
         val engine = activeEngine
         if (engine != null) {
             action(engine)
         } else {
             pendingCommands += action
-            ensureConnected(context)
+            ensureConnected(appContext)
         }
     }
 }

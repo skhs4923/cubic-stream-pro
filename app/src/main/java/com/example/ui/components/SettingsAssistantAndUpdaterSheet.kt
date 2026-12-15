@@ -108,6 +108,8 @@ fun SettingsAssistantOverlay(
     onEnterTvMode: () -> Unit,
     onCheckUpdates: () -> Unit,
     onExportBackup: () -> Unit,
+    onPinHomeWidget: () -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -287,20 +289,26 @@ fun SettingsAssistantOverlay(
                 SettingsAssistantEntry(
                     id = "android_auto",
                     title = "Android Auto Media Tree",
-                    subtitle = "Active via MediaLibraryService — exposes Favorites, Playlists, Downloads, Recent & Search",
+                    subtitle = "Browse Favorites, Playlists, Downloads & Recent tracks in your car",
                     keywords = "auto car android auto driving voice browse",
                     icon = Icons.Rounded.DirectionsCar,
-                    actionLabel = "Ready",
-                    onApply = { onDismiss() },
+                    actionLabel = "Open Library",
+                    onApply = {
+                        onDismiss()
+                        onOpenLibrary()
+                    },
                 ),
                 SettingsAssistantEntry(
                     id = "widget",
                     title = "Homescreen Playback Widget",
-                    subtitle = "Add Cubic Music from your Android launcher's Widgets drawer for live artwork & controls",
-                    keywords = "widget homescreen launcher controls remoteviews",
+                    subtitle = "Pin live artwork & playback controls directly to your launcher",
+                    keywords = "widget homescreen launcher controls remoteviews pin",
                     icon = Icons.Rounded.Widgets,
-                    actionLabel = "Got It",
-                    onApply = { onDismiss() },
+                    actionLabel = "Pin Widget",
+                    onApply = {
+                        onDismiss()
+                        onPinHomeWidget()
+                    },
                 ),
                 SettingsAssistantEntry(
                     id = "backup",
@@ -393,6 +401,19 @@ fun SettingsAssistantOverlay(
                     onValueChange = { query = it },
                     placeholder = { Text(stringResource(R.string.settings_assistant_search_hint)) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = { query = "" },
+                                modifier = Modifier.testTag("settings_assistant_search_clear"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.cd_clear_search),
+                                )
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier

@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -11,6 +12,7 @@ import com.cubicmusic.extensions.LyricsLine
 import com.cubicmusic.extensions.LyricsProviderId
 import com.cubicmusic.extensions.LyricsResult
 import com.cubicmusic.extensions.csv.CsvImportProgress
+import com.cubicmusic.extensions.discord.DiscordConnectionState
 import com.cubicmusic.extensions.lyrics.LrcAndKaraokeParser
 import com.cubicmusic.extensions.shazam.ShazamMatchResult
 import com.example.CubicMusicApplication
@@ -22,8 +24,11 @@ import com.example.ui.components.TrackCommentsUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,8 +78,15 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
     private val discordRpcClient = app.discordRpcClient
     private val libraryRepository = app.libraryRepository
     private val innertubeRepository = app.innertubeRepository
+    private val cloudSync = app.cloudSyncRepository
 
-    private val _lyricsState = MutableStateFlow(LyricsUiState())
+    private val lyricsPrefs = application.getSharedPreferences(LYRICS_PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _lyricsState = MutableStateFlow(
+        LyricsUiState(
+            showRomanized = lyricsPrefs.getBoolean(KEY_ROMANIZE_EN, false),
+        ),
+    )
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
 
     private val _activeCanvas = MutableStateFlow<CanvasAsset?>(null)
@@ -89,11 +101,48 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
     private val _shazamState = MutableStateFlow(ShazamUiState())
     val shazamState: StateFlow<ShazamUiState> = _shazamState.asStateFlow()
 
-    private val _discordConnected = MutableStateFlow(false)
-    val discordConnected: StateFlow<Boolean> = _discordConnected.asStateFlow()
+    val discordConnectionState: StateFlow<DiscordConnectionState> = discordRpcClient.connectionState
+
+    val discordConnected: StateFlow<Boolean> = discordRpcClient.connectionState
+        .map { it is DiscordConnectionState.Ready }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, discordRpcClient.isConnected)
 
     private val _extensionStatusBanner = MutableStateFlow<String?>(null)
     val extensionStatusBanner: StateFlow<String?> = _extensionStatusBanner.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            discordRpcClient.connectionState.collect { state ->
+                when (state) {
+                    is DiscordConnectionState.Ready -> {
+                        _extensionStatusBanner.value = "Discord Rich Presence connected"
+                    }
+                    is DiscordConnectionState.Error -> {
+                        _extensionStatusBanner.value = "Discord RPC: ${state.message}"
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        viewModelScope.launch {
+            cloudSync.remoteRomanizeLyrics.collect { remoteRomanize ->
+                if (remoteRomanize != null && remoteRomanize != _lyricsState.value.showRomanized) {
+                    val currentResult = _lyricsState.value.result
+                    val updatedResult = if (remoteRomanize && currentResult != null) {
+                        currentResult.copy(lines = lyricsEngine.romanizeLyrics(currentResult.lines))
+                    } else {
+                        currentResult
+                    }
+                    _lyricsState.update {
+                        it.copy(
+                            showRomanized = remoteRomanize,
+                            result = updatedResult,
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     private var lyricsJob: Job? = null
     private var canvasJob: Job? = null
@@ -115,29 +164,32 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
         _activeCanvas.value = null
         _commentsState.value = TrackCommentsUiState(mediaId = nextId)
 
+        val keepRomanized = _lyricsState.value.showRomanized
+
         if (track == null) {
-            _lyricsState.value = LyricsUiState()
+            _lyricsState.value = LyricsUiState(showRomanized = keepRomanized)
             return
         }
 
         _lyricsState.value = LyricsUiState(
             mediaId = track.mediaId,
             isLoading = true,
+            showRomanized = keepRomanized,
         )
 
         lyricsJob = viewModelScope.launch {
             // 1. Check Room cache / user-edited lyrics first
             val stored = withContext(Dispatchers.IO) { lyricsDao.getLyrics(track.mediaId) }
             if (stored != null) {
-                val parsed = parseStoredLyricsEntity(stored)
+                val parsed = parseStoredLyricsEntity(stored, track.durationMs)
                 if (parsed != null && parsed.lines.isNotEmpty()) {
+                    val prepared = applyRomanizationIfEnabled(parsed, _lyricsState.value.showRomanized)
                     _lyricsState.update {
                         it.copy(
                             isLoading = false,
-                            result = parsed,
-                            activeProvider = parsed.provider,
+                            result = prepared,
+                            activeProvider = prepared.provider,
                             isEditedByUser = stored.isEditedByUser,
-                            showRomanized = false,
                             showTranslated = false,
                         )
                     }
@@ -145,7 +197,8 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
 
-            // 2. Fetch live via multi-provider pipeline (LRCLIB -> SimpMusic -> YouTube TimedText)
+            // 2. Fetch live via 5-tier universal provider cascade
+            // (LRCLIB -> SimpMusic -> YouTube Music Innertube -> YouTube TimedText -> Lyrics.ovh)
             val fetched = lyricsEngine.fetchLyrics(
                 mediaId = track.mediaId,
                 title = track.title,
@@ -158,11 +211,12 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
                 persistLyricsToRoom(fetched, isEditedByUser = false)
             }
 
+            val prepared = fetched?.let { applyRomanizationIfEnabled(it, _lyricsState.value.showRomanized) }
             _lyricsState.update {
                 it.copy(
                     isLoading = false,
-                    result = fetched,
-                    activeProvider = fetched?.provider,
+                    result = prepared,
+                    activeProvider = prepared?.provider,
                     isEditedByUser = false,
                 )
             }
@@ -181,13 +235,59 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun retryOrSearchLyrics(
+        track: AudioTrack,
+        customTitle: String? = null,
+        customArtist: String? = null,
+    ) {
+        lyricsJob?.cancel()
+        val effectiveTitle = customTitle?.trim()?.takeIf { it.isNotBlank() } ?: track.title
+        val effectiveArtist = customArtist?.trim()?.takeIf { it.isNotBlank() } ?: track.artist
+        _lyricsState.update {
+            it.copy(
+                mediaId = track.mediaId,
+                isLoading = true,
+                showTranslated = false,
+                statusMessage = null,
+            )
+        }
+        lyricsJob = viewModelScope.launch {
+            val fetched = lyricsEngine.fetchLyrics(
+                mediaId = track.mediaId,
+                title = effectiveTitle,
+                artist = effectiveArtist,
+                album = track.album.takeUnless { it.equals("Unknown Album", ignoreCase = true) },
+                durationMs = track.durationMs,
+            )
+            if (fetched != null) {
+                persistLyricsToRoom(fetched, isEditedByUser = false)
+                val prepared = applyRomanizationIfEnabled(fetched, _lyricsState.value.showRomanized)
+                _lyricsState.update {
+                    it.copy(
+                        isLoading = false,
+                        result = prepared,
+                        activeProvider = prepared.provider,
+                        isEditedByUser = false,
+                        statusMessage = "Loaded lyrics from ${prepared.provider.name}",
+                    )
+                }
+            } else {
+                _lyricsState.update {
+                    it.copy(
+                        isLoading = false,
+                        statusMessage = "No lyrics found across providers — try editing the title/artist search",
+                    )
+                }
+            }
+        }
+    }
+
     fun switchLyricsProvider(track: AudioTrack, provider: LyricsProviderId) {
         lyricsJob?.cancel()
         _lyricsState.update {
             it.copy(
                 mediaId = track.mediaId,
                 isLoading = true,
-                showRomanized = false,
                 showTranslated = false,
                 statusMessage = null,
             )
@@ -213,11 +313,12 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
 
             if (fetched != null) {
                 persistLyricsToRoom(fetched, isEditedByUser = false)
+                val prepared = applyRomanizationIfEnabled(fetched, _lyricsState.value.showRomanized)
                 _lyricsState.update {
                     it.copy(
                         isLoading = false,
-                        result = fetched,
-                        activeProvider = fetched.provider,
+                        result = prepared,
+                        activeProvider = prepared.provider,
                         isEditedByUser = false,
                         statusMessage = "Loaded lyrics from ${provider.name}",
                     )
@@ -239,10 +340,12 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
 
     fun toggleRomanization() {
         val current = _lyricsState.value
-        val result = current.result ?: return
         val enable = !current.showRomanized
-        if (!enable) {
-            _lyricsState.update { it.copy(showRomanized = false) }
+        lyricsPrefs.edit().putBoolean(KEY_ROMANIZE_EN, enable).apply()
+        val result = current.result
+        if (!enable || result == null) {
+            _lyricsState.update { it.copy(showRomanized = enable) }
+            cloudSync.pushUserProfileAndSettings()
             return
         }
         val romanizedLines = lyricsEngine.romanizeLyrics(result.lines)
@@ -252,6 +355,12 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
                 result = result.copy(lines = romanizedLines),
             )
         }
+        cloudSync.pushUserProfileAndSettings()
+    }
+
+    private fun applyRomanizationIfEnabled(result: LyricsResult, romanize: Boolean): LyricsResult {
+        if (!romanize) return result
+        return result.copy(lines = lyricsEngine.romanizeLyrics(result.lines))
     }
 
     fun toggleTranslation(targetLangCode: String = "en") {
@@ -294,15 +403,17 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
             val editedResult = LyricsResult(
                 mediaId = track.mediaId,
                 provider = LyricsProviderId.LOCAL_EMBEDDED,
-                isSynced = isLrc,
+                isSynced = isLrc || lines.isNotEmpty(),
                 hasWordTiming = lines.any { it.words.isNotEmpty() },
-                lines = lines,
+                lines = if (isLrc) lines else LrcAndKaraokeParser.synthesizeTimestamps(lines, track.durationMs),
+                isSyntheticSync = !isLrc,
             )
             persistLyricsToRoom(editedResult, isEditedByUser = true)
+            val prepared = applyRomanizationIfEnabled(editedResult, _lyricsState.value.showRomanized)
             _lyricsState.update {
                 it.copy(
                     mediaId = track.mediaId,
-                    result = editedResult,
+                    result = prepared,
                     activeProvider = LyricsProviderId.LOCAL_EMBEDDED,
                     isEditedByUser = true,
                     statusMessage = "Saved custom lyrics to Room database",
@@ -352,6 +463,20 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
                 .substringBeforeLast('.')
                 .ifBlank { "Imported CSV Playlist" }
 
+            _csvBubbleState.value = CsvImportBubbleState(
+                progress = CsvImportProgress(
+                    playlistName = fallbackName,
+                    detectedFormat = com.cubicmusic.extensions.CsvFormatType.CUBIC_NATIVE,
+                    totalRows = 1,
+                    processedRows = 0,
+                    matchedCount = 0,
+                    failedCount = 0,
+                    currentTrackTitle = "Reading CSV file…",
+                    isCompleted = false,
+                ),
+                isCollapsed = false,
+            )
+
             val parsedPair = withContext(Dispatchers.IO) {
                 runCatching {
                     app.contentResolver.openInputStream(uri)?.use { stream ->
@@ -361,13 +486,23 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             if (parsedPair == null) {
+                _csvBubbleState.value = CsvImportBubbleState()
                 _extensionStatusBanner.value = "Could not read selected CSV file"
                 return@launch
             }
 
             val (format, rows) = parsedPair
             _csvBubbleState.value = CsvImportBubbleState(
-                progress = null,
+                progress = CsvImportProgress(
+                    playlistName = fallbackName,
+                    detectedFormat = format,
+                    totalRows = rows.size.coerceAtLeast(1),
+                    processedRows = 0,
+                    matchedCount = 0,
+                    failedCount = 0,
+                    currentTrackTitle = "Matching ${rows.size} track(s)…",
+                    isCompleted = false,
+                ),
                 isCollapsed = false,
             )
 
@@ -404,6 +539,7 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
                     )
                     libraryRepository.addSongToPlaylist(playlistId, audioTrack)
                 }
+                cloudSync.pushPlaylistById(playlistId)
                 _extensionStatusBanner.value =
                     "Imported \"${progress.playlistName}\" (${progress.matchedCount} tracks)"
             } catch (t: Throwable) {
@@ -461,16 +597,17 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
 
     // ---- Discord Rich Presence ----
 
-    fun connectDiscordRpc(userToken: String) {
-        if (userToken.isBlank()) return
-        discordRpcClient.connect(userToken)
-        _discordConnected.value = true
-        _extensionStatusBanner.value = "Discord Rich Presence connected"
+    fun connectDiscordRpc(userToken: String, appId: String? = null) {
+        if (userToken.isBlank()) {
+            _extensionStatusBanner.value = "Enter a valid Discord token to connect"
+            return
+        }
+        _extensionStatusBanner.value = "Connecting to Discord Rich Presence…"
+        discordRpcClient.connect(userToken, appId)
     }
 
     fun disconnectDiscordRpc() {
         discordRpcClient.disconnect()
-        _discordConnected.value = false
         _extensionStatusBanner.value = "Discord Rich Presence disconnected"
     }
 
@@ -521,7 +658,7 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun parseStoredLyricsEntity(entity: LyricsEntity): LyricsResult? {
+    private fun parseStoredLyricsEntity(entity: LyricsEntity, durationMs: Long = 0L): LyricsResult? {
         val provider = LyricsProviderId.entries.firstOrNull { it.name == entity.provider }
             ?: LyricsProviderId.LOCAL_EMBEDDED
         val synced = entity.syncedLrc?.takeIf { it.isNotBlank() }
@@ -538,14 +675,16 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         val plain = entity.plainLyrics?.takeIf { it.isNotBlank() } ?: return null
-        val lines = LrcAndKaraokeParser.parsePlain(plain)
-        return if (lines.isNotEmpty()) {
+        val plainLines = LrcAndKaraokeParser.parsePlain(plain)
+        return if (plainLines.isNotEmpty()) {
+            val synthesized = LrcAndKaraokeParser.synthesizeTimestamps(plainLines, durationMs)
             LyricsResult(
                 mediaId = entity.mediaId,
                 provider = provider,
-                isSynced = false,
+                isSynced = true,
                 hasWordTiming = false,
-                lines = lines,
+                lines = synthesized,
+                isSyntheticSync = true,
             )
         } else {
             null
@@ -563,5 +702,10 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
     override fun onCleared() {
         super.onCleared()
         discordRpcClient.disconnect()
+    }
+
+    companion object {
+        private const val LYRICS_PREFS_NAME = "lyrics_preferences"
+        private const val KEY_ROMANIZE_EN = "romanize_lyrics_en"
     }
 }

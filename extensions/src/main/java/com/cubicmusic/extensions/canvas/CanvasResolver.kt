@@ -76,7 +76,7 @@ class CanvasResolver(
                 val json = JSONObject(resp.body?.string().orEmpty())
                 val videoUrl = json.optString("canvasUrl")
                     .ifBlank { json.optString("videoUrl") }
-                    .takeIf { it.startsWith("http") } ?: return null
+                    .takeIf(::isPlayableCanvasVideoUrl) ?: return null
                 CanvasAsset(
                     mediaId = mediaId,
                     videoUrl = videoUrl,
@@ -102,12 +102,15 @@ class CanvasResolver(
                 if (!resp.isSuccessful) return null
                 val root = JSONObject(resp.body?.string().orEmpty())
                 val item = root.optJSONObject("tracks")?.optJSONArray("items")?.optJSONObject(0) ?: return null
-                val preview = item.optString("preview_url").takeIf { it.startsWith("http") }
-                val spotifyTrackId = item.optString("id").takeIf { it.isNotBlank() } ?: return null
-                val canvasEndpointUrl = preview ?: "https://open.spotify.com/track/$spotifyTrackId"
+                // Spotify's public /v1/search endpoint only exposes audio `preview_url` (MP3)
+                // and web page links (`open.spotify.com/track/...`), neither of which is a Canvas video stream.
+                // Only accept an explicit video canvas URL if provided.
+                val canvasVideoUrl = item.optString("canvas_url")
+                    .ifBlank { item.optJSONObject("canvas")?.optString("url").orEmpty() }
+                    .takeIf(::isPlayableCanvasVideoUrl) ?: return null
                 CanvasAsset(
                     mediaId = mediaId,
-                    videoUrl = canvasEndpointUrl,
+                    videoUrl = canvasVideoUrl,
                     source = "Spotify Canvas",
                 )
             }
@@ -115,6 +118,23 @@ class CanvasResolver(
             Timber.d(t, "Spotify Canvas lookup failed for %s", mediaId)
             null
         }
+    }
+
+    private fun isPlayableCanvasVideoUrl(rawUrl: String): Boolean {
+        val url = rawUrl.trim()
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+        val lower = url.lowercase()
+        // Reject Spotify HTML track pages and MP3 audio previews
+        if (lower.contains("open.spotify.com/")) return false
+        if (lower.contains("p.scdn.co/mp3-preview")) return false
+        val pathOnly = lower.substringBefore('?')
+        if (pathOnly.endsWith(".mp3") || pathOnly.endsWith(".html") || pathOnly.endsWith(".htm")) {
+            return false
+        }
+        return pathOnly.endsWith(".mp4") ||
+            pathOnly.endsWith(".webm") ||
+            pathOnly.endsWith(".m3u8") ||
+            lower.contains("canvaz.scdn.co/")
     }
 
     private fun getOrRefreshSpotifyToken(): String? {

@@ -151,11 +151,17 @@ interface SearchAndSessionDao {
     @Query("SELECT * FROM account_sessions WHERE isActive = 1 LIMIT 1")
     fun observeActiveSession(): Flow<AccountSessionEntity?>
 
+    @Query("SELECT * FROM account_sessions WHERE isActive = 1 AND isUserLoggedOut = 0 ORDER BY updatedAtMs DESC LIMIT 1")
+    suspend fun getActiveSessionSnapshot(): AccountSessionEntity?
+
     @Query("SELECT * FROM account_sessions ORDER BY updatedAtMs DESC")
     fun observeAllSessions(): Flow<List<AccountSessionEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSession(session: AccountSessionEntity)
+
+    @Query("UPDATE account_sessions SET isActive = 0 WHERE sessionId != :activeSessionId")
+    suspend fun deactivateOtherSessions(activeSessionId: String)
 
     @Query("UPDATE account_sessions SET isUserLoggedOut = :loggedOut, updatedAtMs = :updatedAtMs WHERE sessionId = :sessionId")
     suspend fun setUserLoggedOut(

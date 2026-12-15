@@ -25,6 +25,9 @@ interface HistoryAndStatsDao {
     @Query("SELECT * FROM listening_history ORDER BY playedAtMs DESC LIMIT :limit")
     fun observeRecentHistory(limit: Int = 100): Flow<List<ListeningEventEntity>>
 
+    @Query("SELECT * FROM listening_history ORDER BY playedAtMs DESC")
+    fun observeAllHistory(): Flow<List<ListeningEventEntity>>
+
     @Query("SELECT DISTINCT dayKey FROM listening_history ORDER BY dayKey DESC")
     fun observeDistinctListeningDays(): Flow<List<String>>
 

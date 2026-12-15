@@ -60,7 +60,7 @@ object GitHubReleaseChecker {
                         isChecking = false,
                         releaseUrl = ReleaseCheckState.DEFAULT_RELEASES_URL,
                         statusMessage = if (response.code == 404) {
-                            "You are on v$installed (latest local build)"
+                            "Releases endpoint unavailable (HTTP 404) — installed v$installed"
                         } else {
                             "GitHub returned HTTP ${response.code} — v$installed installed"
                         },

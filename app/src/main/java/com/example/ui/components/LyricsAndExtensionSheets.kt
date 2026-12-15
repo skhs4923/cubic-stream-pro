@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,8 +41,10 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
@@ -68,6 +71,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
@@ -79,13 +85,86 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.cubicmusic.extensions.LyricsLine
 import com.cubicmusic.extensions.LyricsProviderId
+import com.cubicmusic.extensions.WordTiming
 import com.cubicmusic.extensions.lyrics.LrcAndKaraokeParser
+import com.cubicmusic.extensions.lyrics.LyricsQueryNormalizer
+import com.cubicmusic.extensions.lyrics.LyricsTransliterator
 import com.cubicmusic.extensions.shazam.ShazamMatchResult
 import com.example.R
 import com.example.data.AudioTrack
 import com.example.ui.CsvImportBubbleState
 import com.example.ui.LyricsUiState
 import com.example.ui.ShazamUiState
+
+/**
+ * Returns explicit word-level timestamps when provided by the lyrics provider, or smoothly
+ * interpolates word-by-word karaoke timings across the line's active window weighted by word length.
+ * When [useRomanized] is true, displays phonetic English spelling while preserving exact timestamps.
+ */
+internal fun computeEffectiveWordTimings(
+    line: LyricsLine,
+    nextLineStartMs: Long?,
+    defaultLineDurationMs: Long = 4_000L,
+    useRomanized: Boolean = false,
+): List<WordTiming> {
+    if (line.words.isNotEmpty()) {
+        return if (!useRomanized) {
+            line.words
+        } else {
+            line.words.map { w ->
+                val phonetic = w.romanizedText?.takeIf { it.isNotBlank() }
+                    ?: LyricsTransliterator.transliterate(w.text)
+                w.copy(text = phonetic)
+            }
+        }
+    }
+    val displayText = if (useRomanized) {
+        line.romanizedText?.takeIf { it.isNotBlank() }
+            ?: LyricsTransliterator.transliterate(line.text)
+    } else {
+        line.text
+    }
+    val tokens = displayText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (tokens.isEmpty()) return emptyList()
+
+    val start = line.startMs.coerceAtLeast(0L)
+    val inferredEnd = when {
+        line.endMs > start + 250L -> line.endMs
+        nextLineStartMs != null && nextLineStartMs > start + 250L -> nextLineStartMs
+        else -> start + defaultLineDurationMs
+    }
+    val span = (inferredEnd - start).coerceAtLeast(tokens.size * 80L)
+    val weights = tokens.map { token -> (token.length.coerceAtLeast(2) + 1).toDouble() }
+    val totalWeight = weights.sum().coerceAtLeast(1.0)
+
+    var cursor = start.toDouble()
+    return tokens.mapIndexed { idx, word ->
+        val slice = span * (weights[idx] / totalWeight)
+        val wordStart = cursor.toLong()
+        cursor += slice
+        val wordEnd = if (idx == tokens.lastIndex) inferredEnd else cursor.toLong().coerceAtLeast(wordStart + 40L)
+        WordTiming(text = word, startMs = wordStart, endMs = wordEnd)
+    }
+}
+
+internal fun formatShareableLyricsQuote(
+    track: AudioTrack,
+    selectedLines: List<String>,
+): String {
+    val body = selectedLines
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString("\n")
+    return buildString {
+        append("“")
+        append(body)
+        append("”\n\n— ")
+        append(track.title)
+        append(" • ")
+        append(track.artist)
+        append("\nShared via Music Stream Pro")
+    }
+}
 
 @Composable
 fun LyricsOverlaySheet(
@@ -100,17 +179,39 @@ fun LyricsOverlaySheet(
     onToggleRomanize: () -> Unit,
     onToggleTranslate: () -> Unit,
     onSaveEditedLyrics: (AudioTrack, String) -> Unit,
+    onRetryOrSearchLyrics: (AudioTrack, String?, String?) -> Unit = { _, _, _ -> },
 ) {
     AnimatedVisibility(
         visible = visible && track != null,
         enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
         exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
     ) {
-        BackHandler(enabled = visible) { onDismiss() }
-
         val currentTrack = track ?: return@AnimatedVisibility
+        val context = LocalContext.current
         var showEditorDialog by remember(currentTrack.mediaId) { mutableStateOf(false) }
         var editorDraft by remember(currentTrack.mediaId) { mutableStateOf("") }
+        var showSearchDialog by remember(currentTrack.mediaId) { mutableStateOf(false) }
+        val normalizedDefaults = remember(currentTrack.title, currentTrack.artist) {
+            LyricsQueryNormalizer.normalize(currentTrack.title, currentTrack.artist)
+        }
+        var searchTitleDraft by remember(currentTrack.mediaId) { mutableStateOf(normalizedDefaults.cleanTitle) }
+        var searchArtistDraft by remember(currentTrack.mediaId) { mutableStateOf(normalizedDefaults.cleanArtist) }
+        var shareSelectionMode by remember(currentTrack.mediaId) { mutableStateOf(false) }
+        var selectedLineIndices by remember(currentTrack.mediaId) { mutableStateOf<Set<Int>>(emptySet()) }
+        var showSharePreviewDialog by remember(currentTrack.mediaId) { mutableStateOf(false) }
+
+        BackHandler(enabled = visible) {
+            if (showSearchDialog) {
+                showSearchDialog = false
+            } else if (showSharePreviewDialog) {
+                showSharePreviewDialog = false
+            } else if (shareSelectionMode) {
+                shareSelectionMode = false
+                selectedLineIndices = emptySet()
+            } else {
+                onDismiss()
+            }
+        }
 
         val lines = lyricsState.result?.lines.orEmpty()
         val isSynced = lyricsState.result?.isSynced == true
@@ -120,12 +221,167 @@ fun LyricsOverlaySheet(
         }
         val listState = rememberLazyListState()
 
-        LaunchedEffect(activeIndex, currentTrack.mediaId) {
-            if (activeIndex >= 0 && activeIndex < lines.size) {
+        LaunchedEffect(activeIndex, currentTrack.mediaId, shareSelectionMode) {
+            if (!shareSelectionMode && activeIndex >= 0 && activeIndex < lines.size) {
                 runCatching {
                     listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
                 }
             }
+        }
+
+        val selectedTexts = remember(lines, selectedLineIndices, lyricsState.showRomanized) {
+            selectedLineIndices.sorted().mapNotNull { idx ->
+                val line = lines.getOrNull(idx) ?: return@mapNotNull null
+                val text = if (lyricsState.showRomanized) {
+                    line.romanizedText?.takeIf { it.isNotBlank() } ?: LyricsTransliterator.transliterate(line.text)
+                } else {
+                    line.text
+                }
+                text.takeIf { it.isNotBlank() }
+            }
+        }
+
+        if (showSearchDialog) {
+            AlertDialog(
+                onDismissRequest = { showSearchDialog = false },
+                title = { Text(stringResource(R.string.lyrics_search_dialog_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = searchTitleDraft,
+                            onValueChange = { searchTitleDraft = it },
+                            label = { Text(stringResource(R.string.lyrics_search_title_label)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("lyrics_search_title_input"),
+                        )
+                        OutlinedTextField(
+                            value = searchArtistDraft,
+                            onValueChange = { searchArtistDraft = it },
+                            label = { Text(stringResource(R.string.lyrics_search_artist_label)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("lyrics_search_artist_input"),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onRetryOrSearchLyrics(currentTrack, searchTitleDraft, searchArtistDraft)
+                            showSearchDialog = false
+                        },
+                        modifier = Modifier.testTag("lyrics_search_submit_button"),
+                    ) {
+                        Text(stringResource(R.string.lyrics_search_submit))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSearchDialog = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
+
+        if (showSharePreviewDialog && selectedTexts.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { showSharePreviewDialog = false },
+                title = { Text(stringResource(R.string.action_share_lyrics)) },
+                text = {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("lyrics_share_preview_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            MaterialTheme.colorScheme.primaryContainer,
+                                            MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        ),
+                                    ),
+                                )
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                TrackArtwork(
+                                    artworkUri = currentTrack.artworkUri,
+                                    modifier = Modifier.size(40.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = currentTrack.title,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = currentTrack.artist,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                selectedTexts.forEach { quoteLine ->
+                                    Text(
+                                        text = quoteLine,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "CUBIC MUSIC",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val formatted = formatShareableLyricsQuote(currentTrack, selectedTexts)
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, formatted)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(shareIntent, "Share Lyrics"))
+                            }
+                            showSharePreviewDialog = false
+                            shareSelectionMode = false
+                            selectedLineIndices = emptySet()
+                        },
+                        modifier = Modifier.testTag("lyrics_share_confirm_button"),
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.lyrics_share_selected))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSharePreviewDialog = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
         }
 
         if (showEditorDialog) {
@@ -193,7 +449,8 @@ fun LyricsOverlaySheet(
                             text = buildString {
                                 append(currentTrack.artist)
                                 lyricsState.activeProvider?.let { append(" • ${it.name}") }
-                                if (lyricsState.result?.hasWordTiming == true) append(" • KARAOKE")
+                                if (isSynced) append(" • KARAOKE")
+                                if (lyricsState.showRomanized) append(" • PHONETIC EN")
                                 if (lyricsState.isEditedByUser) append(" • EDITED")
                             },
                             style = MaterialTheme.typography.labelMedium,
@@ -201,6 +458,26 @@ fun LyricsOverlaySheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (lines.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                if (shareSelectionMode) {
+                                    shareSelectionMode = false
+                                    selectedLineIndices = emptySet()
+                                } else {
+                                    shareSelectionMode = true
+                                    selectedLineIndices = if (activeIndex in lines.indices) setOf(activeIndex) else setOf(0)
+                                }
+                            },
+                            modifier = Modifier.testTag("lyrics_share_mode_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = stringResource(R.string.action_share_lyrics),
+                                tint = if (shareSelectionMode) MaterialTheme.colorScheme.primary else Color.White,
+                            )
+                        }
                     }
                     IconButton(
                         onClick = onDismiss,
@@ -215,7 +492,7 @@ fun LyricsOverlaySheet(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Provider Picker Row (LRCLIB, SimpMusic, YouTube TimedText)
+                // Universal 5-Provider Picker Row (LRCLIB, SimpMusic, YT Music, YouTube, Lyrics.ovh)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -225,7 +502,9 @@ fun LyricsOverlaySheet(
                     listOf(
                         LyricsProviderId.LRCLIB to "LRCLIB",
                         LyricsProviderId.SIMPMUSIC to "SimpMusic",
+                        LyricsProviderId.YOUTUBE_MUSIC to "YT Music",
                         LyricsProviderId.YOUTUBE_TIMEDTEXT to "YouTube",
+                        LyricsProviderId.LYRICS_OVH to "Lyrics.ovh",
                     ).forEach { (provider, label) ->
                         FilterChip(
                             selected = lyricsState.activeProvider == provider,
@@ -238,7 +517,7 @@ fun LyricsOverlaySheet(
 
                 Spacer(Modifier.height(8.dp))
 
-                // Lyrics Tools Toolbar (Fetch from SimpMusic, Romanize, Translate, Edit)
+                // Lyrics Tools Toolbar (Romanize (EN)/Original, Search, SimpMusic, Share, Translate, Edit)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -246,6 +525,32 @@ fun LyricsOverlaySheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    FilterChip(
+                        selected = lyricsState.showRomanized,
+                        onClick = onToggleRomanize,
+                        label = {
+                            Text(
+                                stringResource(
+                                    if (lyricsState.showRomanized) {
+                                        R.string.action_lyrics_original
+                                    } else {
+                                        R.string.action_romanize_en
+                                    },
+                                ),
+                            )
+                        },
+                        modifier = Modifier.testTag("lyrics_romanize_button"),
+                    )
+                    FilledTonalButton(
+                        onClick = { showSearchDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("lyrics_search_button"),
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_search_lyrics))
+                    }
                     FilledTonalButton(
                         onClick = { onFetchFromSimpMusic(currentTrack) },
                         shape = RoundedCornerShape(12.dp),
@@ -256,12 +561,25 @@ fun LyricsOverlaySheet(
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.action_fetch_simpmusic))
                     }
-                    FilterChip(
-                        selected = lyricsState.showRomanized,
-                        onClick = onToggleRomanize,
-                        label = { Text(stringResource(R.string.action_romanize)) },
-                        modifier = Modifier.testTag("lyrics_romanize_button"),
-                    )
+                    if (lines.isNotEmpty()) {
+                        FilterChip(
+                            selected = shareSelectionMode,
+                            onClick = {
+                                if (shareSelectionMode) {
+                                    shareSelectionMode = false
+                                    selectedLineIndices = emptySet()
+                                } else {
+                                    shareSelectionMode = true
+                                    selectedLineIndices = if (activeIndex in lines.indices) setOf(activeIndex) else setOf(0)
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(stringResource(R.string.action_share_lyrics)) },
+                            modifier = Modifier.testTag("lyrics_share_chip"),
+                        )
+                    }
                     FilterChip(
                         selected = lyricsState.showTranslated,
                         onClick = onToggleTranslate,
@@ -291,6 +609,39 @@ fun LyricsOverlaySheet(
                         Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(stringResource(R.string.action_edit_lyrics))
+                    }
+                }
+
+                if (shareSelectionMode && lines.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.lyrics_select_lines_hint)} • ${selectedLineIndices.size} selected",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = { showSharePreviewDialog = true },
+                                enabled = selectedTexts.isNotEmpty(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("lyrics_open_share_preview_button"),
+                            ) {
+                                Text(stringResource(R.string.lyrics_share_selected))
+                            }
+                        }
                     }
                 }
 
@@ -328,11 +679,34 @@ fun LyricsOverlaySheet(
                                     modifier = Modifier.size(44.dp),
                                 )
                                 Text(
-                                    text = stringResource(R.string.lyrics_empty_hint),
+                                    text = lyricsState.statusMessage ?: stringResource(R.string.lyrics_empty_hint),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
                                 )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Button(
+                                        onClick = { onRetryOrSearchLyrics(currentTrack, null, null) },
+                                        shape = CircleShape,
+                                        modifier = Modifier.testTag("lyrics_empty_retry_button"),
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.action_retry_lyrics))
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showSearchDialog = true },
+                                        shape = CircleShape,
+                                        modifier = Modifier.testTag("lyrics_empty_search_button"),
+                                    ) {
+                                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.action_search_lyrics))
+                                    }
+                                }
                             }
                         }
                         else -> {
@@ -346,15 +720,28 @@ fun LyricsOverlaySheet(
                             ) {
                                 itemsIndexed(lines, key = { idx, line -> "${idx}_${line.startMs}" }) { index, line ->
                                     val isActive = isSynced && index == activeIndex
+                                    val nextStartMs = lines.getOrNull(index + 1)?.startMs
+                                    val isSelectedForShare = index in selectedLineIndices
                                     LyricLineItem(
                                         line = line,
+                                        nextLineStartMs = nextStartMs,
                                         isActive = isActive,
                                         isSynced = isSynced,
                                         positionMs = positionMs,
                                         showRomanized = lyricsState.showRomanized,
                                         showTranslated = lyricsState.showTranslated,
+                                        shareSelectionMode = shareSelectionMode,
+                                        isSelectedForShare = isSelectedForShare,
                                         onClick = {
-                                            if (isSynced && line.startMs >= 0L) {
+                                            if (shareSelectionMode) {
+                                                selectedLineIndices = if (isSelectedForShare) {
+                                                    selectedLineIndices - index
+                                                } else if (selectedLineIndices.size < 6) {
+                                                    selectedLineIndices + index
+                                                } else {
+                                                    selectedLineIndices
+                                                }
+                                            } else if (isSynced && line.startMs >= 0L) {
                                                 onSeekTo(line.startMs)
                                             }
                                         },
@@ -372,75 +759,129 @@ fun LyricsOverlaySheet(
 @Composable
 private fun LyricLineItem(
     line: LyricsLine,
+    nextLineStartMs: Long?,
     isActive: Boolean,
     isSynced: Boolean,
     positionMs: Long,
     showRomanized: Boolean,
     showTranslated: Boolean,
+    shareSelectionMode: Boolean,
+    isSelectedForShare: Boolean,
     onClick: () -> Unit,
 ) {
     val activeColor = MaterialTheme.colorScheme.primary
     val spokenColor = MaterialTheme.colorScheme.onBackground
-    val dimColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+    val dimColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.56f)
 
-    Column(
+    val primaryLineText = remember(line, showRomanized) {
+        if (showRomanized) {
+            line.romanizedText?.takeIf { it.isNotBlank() }
+                ?: LyricsTransliterator.transliterate(line.text)
+        } else {
+            line.text
+        }
+    }
+
+    val effectiveWords = remember(line, nextLineStartMs, isSynced, showRomanized) {
+        if (isSynced) {
+            computeEffectiveWordTimings(
+                line = line,
+                nextLineStartMs = nextLineStartMs,
+                useRomanized = showRomanized,
+            )
+        } else {
+            emptyList()
+        }
+    }
+
+    val containerBg = when {
+        shareSelectionMode && isSelectedForShare -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+        isActive -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.42f)
+        else -> Color.Transparent
+    }
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = isSynced, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-    ) {
-        if (isActive && line.words.isNotEmpty()) {
-            // Word-by-word karaoke highlighting
-            val karaokeText = buildAnnotatedString {
-                line.words.forEachIndexed { i, word ->
-                    if (i > 0) append(" ")
-                    val color = when {
-                        positionMs in word.startMs..word.endMs -> activeColor
-                        positionMs > word.endMs -> spokenColor
-                        else -> dimColor
-                    }
-                    withStyle(
-                        SpanStyle(
-                            color = color,
-                            fontWeight = if (positionMs >= word.startMs) FontWeight.Bold else FontWeight.Medium,
-                        ),
-                    ) {
-                        append(word.text)
-                    }
-                }
-            }
-            Text(
-                text = karaokeText,
-                style = MaterialTheme.typography.headlineSmall,
-            )
-        } else {
-            Text(
-                text = line.text,
-                style = if (isActive) {
-                    MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+            .background(containerBg)
+            .then(
+                if (shareSelectionMode && isSelectedForShare) {
+                    Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                 } else {
-                    MaterialTheme.typography.titleMedium
+                    Modifier
                 },
-                color = if (isActive || !isSynced) spokenColor else dimColor,
+            )
+            .clickable(enabled = isSynced || shareSelectionMode, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (shareSelectionMode) {
+            Icon(
+                imageVector = if (isSelectedForShare) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = if (isSelectedForShare) "Selected" else "Select line",
+                tint = if (isSelectedForShare) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .size(20.dp),
             )
         }
 
-        if (showRomanized && !line.romanizedText.isNullOrBlank()) {
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = line.romanizedText.orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary,
-            )
-        }
-        if (showTranslated && !line.translatedText.isNullOrBlank()) {
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = line.translatedText.orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.tertiary,
-            )
+        Column(modifier = Modifier.weight(1f)) {
+            if (isActive && effectiveWords.isNotEmpty()) {
+                // Smooth word-by-word karaoke highlighting (exact timestamps preserved in Romanize EN mode)
+                val karaokeText = buildAnnotatedString {
+                    effectiveWords.forEachIndexed { i, word ->
+                        if (i > 0) append(" ")
+                        val isCurrentWord = positionMs in word.startMs..word.endMs
+                        val isSpoken = positionMs > word.endMs
+                        val color = when {
+                            isCurrentWord -> activeColor
+                            isSpoken -> spokenColor
+                            else -> dimColor
+                        }
+                        withStyle(
+                            SpanStyle(
+                                color = color,
+                                fontWeight = if (isCurrentWord || isSpoken) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                        ) {
+                            append(word.text)
+                        }
+                    }
+                }
+                Text(
+                    text = karaokeText,
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+            } else {
+                Text(
+                    text = primaryLineText,
+                    style = if (isActive) {
+                        MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                    } else {
+                        MaterialTheme.typography.titleMedium
+                    },
+                    color = if (isActive || !isSynced) spokenColor else dimColor,
+                )
+            }
+
+            if (showRomanized && !primaryLineText.equals(line.text, ignoreCase = true)) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = line.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                )
+            }
+            if (showTranslated && !line.translatedText.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = line.translatedText.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
         }
     }
 }

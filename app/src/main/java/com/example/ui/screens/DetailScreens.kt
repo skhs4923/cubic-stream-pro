@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
@@ -65,6 +67,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -80,11 +83,18 @@ import com.example.R
 import com.example.data.AudioTrack
 import com.example.data.db.entities.DownloadEntryEntity
 import com.example.data.db.entities.DownloadStatus
+import com.example.data.db.entities.PlaylistEntity
 import com.example.data.db.entities.SongEntity
 import com.example.playback.ActiveDownloadState
+import com.example.ui.components.BulkLikeProgress
 import com.example.ui.components.DownloadDropdownMenuItem
+import com.example.ui.components.HeartPlusActionButton
+import com.example.ui.components.PlaylistCoverArtwork
+import com.example.ui.components.PlaylistDetailsEditorDialog
+import com.example.ui.components.SwipeableTrackRow
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackDownloadVisualState
+import com.example.ui.components.TrackOptionsRequest
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatTotalDuration
 import com.example.ui.components.resolveTrackDownloadState
@@ -137,6 +147,20 @@ fun CubicDetailScreen(
     onResumeDownloads: () -> Unit = {},
     onCancelPlaylistDownloads: (Collection<String>) -> Unit = {},
     onRemoveAllPlaylistDownloads: (Collection<String>) -> Unit = {},
+    followedArtistIds: Set<String> = emptySet(),
+    onToggleFollowArtist: (String, String?) -> Unit = { _, _ -> },
+    favoriteMediaIds: Set<String> = emptySet(),
+    bulkLikeProgress: BulkLikeProgress? = null,
+    onBulkLikeTracks: (List<AudioTrack>) -> Unit = {},
+    onStartSongRadio: (AudioTrack) -> Unit = {},
+    onAddToQueue: (AudioTrack) -> Unit = {},
+    onExportPlaylistM3u: (Long, String) -> Unit = { _, _ -> },
+    onExportPlaylistJson: (Long, String) -> Unit = { _, _ -> },
+    hiddenMediaIds: Set<String> = emptySet(),
+    playlistEntity: PlaylistEntity? = null,
+    onUpdatePlaylistDetails: (Long, String, String?, Uri?, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onPlayPlaylistTrack: ((Long, List<SongEntity>, Int) -> Unit)? = null,
+    onOpenTrackOptions: ((TrackOptionsRequest) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     BackHandler { onBack() }
@@ -148,6 +172,8 @@ fun CubicDetailScreen(
             activeMediaId = activeMediaId,
             activeDownloads = activeDownloads,
             downloadEntries = downloadEntries,
+            followedArtistIds = followedArtistIds,
+            onToggleFollowArtist = onToggleFollowArtist,
             onBack = onBack,
             onPlayTracks = onPlayTracks,
             onToggleFavorite = onToggleFavorite,
@@ -155,6 +181,8 @@ fun CubicDetailScreen(
             onDownloadTrack = onDownloadTrack,
             onRemoveDownload = onRemoveDownload,
             onCancelDownload = onCancelDownload,
+            onStartSongRadio = onStartSongRadio,
+            onOpenTrackOptions = onOpenTrackOptions,
             modifier = modifier,
         )
         return
@@ -163,10 +191,13 @@ fun CubicDetailScreen(
     val context = LocalContext.current
     val bgColor = MaterialTheme.colorScheme.background
     val heroTitle = when (destination) {
-        is DetailDestination.PlaylistDetail -> destination.playlistName
+        is DetailDestination.PlaylistDetail -> playlistEntity?.name ?: destination.playlistName
         is DetailDestination.AlbumDetail -> destination.albumName
         is DetailDestination.ArtistDetail -> destination.artistName
     }
+    val playlistDescription = if (destination is DetailDestination.PlaylistDetail) {
+        playlistEntity?.description?.trim()?.takeIf { it.isNotEmpty() }
+    } else null
     val creatorLine = when (destination) {
         is DetailDestination.PlaylistDetail -> "Your Playlist"
         is DetailDestination.AlbumDetail -> destination.artistName
@@ -177,8 +208,12 @@ fun CubicDetailScreen(
         is DetailDestination.AlbumDetail -> "Album • ${tracks.size} tracks • ${formatTotalDuration(tracks.sumOf { it.durationMs })}"
         is DetailDestination.ArtistDetail -> "Artist • ${tracks.size} tracks"
     }
+    val collageArtworkUris = remember(tracks) {
+        tracks.mapNotNull { it.toAudioTrack().artworkUri }.filter { it.isNotBlank() }.distinct().take(4)
+    }
     val heroArtwork = when (destination) {
-        is DetailDestination.PlaylistDetail -> tracks.firstOrNull()?.toAudioTrack()?.artworkUri
+        is DetailDestination.PlaylistDetail -> playlistEntity?.artworkPath?.takeIf { it.isNotBlank() }
+            ?: collageArtworkUris.firstOrNull()
         is DetailDestination.AlbumDetail -> destination.artworkUri ?: tracks.firstOrNull()?.toAudioTrack()?.artworkUri
         is DetailDestination.ArtistDetail -> destination.artworkUri ?: tracks.firstOrNull()?.toAudioTrack()?.artworkUri
     }
@@ -192,8 +227,7 @@ fun CubicDetailScreen(
         lerp(bgColor, base, 0.72f)
     }
 
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var renameDraft by remember(heroTitle) { mutableStateOf(heroTitle) }
+    var showEditDetailsDialog by remember { mutableStateOf(false) }
     var headerMenuExpanded by remember { mutableStateOf(false) }
 
     val onlineTrackIds = remember(tracks) {
@@ -207,34 +241,27 @@ fun CubicDetailScreen(
     val allDownloaded = onlineTrackIds.isNotEmpty() && downloadedCount == onlineTrackIds.size
     val allFavorites = tracks.isNotEmpty() && tracks.all { it.isFavorite }
 
-    if (showRenameDialog && destination is DetailDestination.PlaylistDetail) {
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            title = { Text("Rename Playlist") },
-            text = {
-                OutlinedTextField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("rename_playlist_input"),
+    if (showEditDetailsDialog && destination is DetailDestination.PlaylistDetail) {
+        val editablePlaylist = playlistEntity ?: PlaylistEntity(
+            playlistId = destination.playlistId,
+            name = heroTitle,
+            description = playlistDescription,
+            artworkPath = null,
+        )
+        PlaylistDetailsEditorDialog(
+            playlist = editablePlaylist,
+            collageArtworkUris = collageArtworkUris,
+            onDismiss = { showEditDetailsDialog = false },
+            onSave = { newName, newDesc, newCoverUri, resetToCollage ->
+                onUpdatePlaylistDetails(
+                    destination.playlistId,
+                    newName,
+                    newDesc,
+                    newCoverUri,
+                    resetToCollage,
                 )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (renameDraft.isNotBlank()) {
-                            onRenamePlaylist(destination.playlistId, renameDraft.trim())
-                            showRenameDialog = false
-                        }
-                    },
-                ) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
+                onRenamePlaylist(destination.playlistId, newName)
+                showEditDetailsDialog = false
             },
         )
     }
@@ -276,13 +303,26 @@ fun CubicDetailScreen(
                         modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        TrackArtwork(
-                            artworkUri = heroArtwork,
-                            modifier = Modifier
-                                .size(204.dp)
-                                .shadow(18.dp, RoundedCornerShape(8.dp), clip = false),
-                            shape = RoundedCornerShape(8.dp),
-                        )
+                        if (destination is DetailDestination.PlaylistDetail) {
+                            PlaylistCoverArtwork(
+                                customArtworkUri = playlistEntity?.artworkPath,
+                                collageArtworkUris = collageArtworkUris,
+                                modifier = Modifier
+                                    .size(204.dp)
+                                    .shadow(18.dp, RoundedCornerShape(8.dp), clip = false)
+                                    .clickable { showEditDetailsDialog = true }
+                                    .testTag("detail_playlist_cover"),
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                        } else {
+                            TrackArtwork(
+                                artworkUri = heroArtwork,
+                                modifier = Modifier
+                                    .size(204.dp)
+                                    .shadow(18.dp, RoundedCornerShape(8.dp), clip = false),
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(22.dp))
@@ -294,6 +334,17 @@ fun CubicDetailScreen(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (!playlistDescription.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = playlistDescription,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("detail_playlist_description"),
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = creatorLine,
@@ -357,20 +408,16 @@ fun CubicDetailScreen(
                                 }
                             }
 
-                            IconButton(
-                                onClick = {
-                                    tracks.firstOrNull()?.let { onToggleFavorite(it.mediaId) }
+                            HeartPlusActionButton(
+                                tracks = tracks.map(SongEntity::toAudioTrack),
+                                favoriteMediaIds = favoriteMediaIds.ifEmpty {
+                                    tracks.filter { it.isFavorite }.mapTo(HashSet()) { it.mediaId }
                                 },
-                                enabled = tracks.isNotEmpty(),
-                                modifier = Modifier.testTag("detail_favorite_button"),
-                            ) {
-                                Icon(
-                                    imageVector = if (allFavorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    contentDescription = stringResource(R.string.cd_favorite),
-                                    tint = if (allFavorites) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
+                                bulkLikeProgress = bulkLikeProgress,
+                                onConfirmBulkLike = onBulkLikeTracks,
+                                compact = true,
+                                testTag = "detail_heart_plus_button",
+                            )
 
                             Box {
                                 IconButton(
@@ -389,13 +436,31 @@ fun CubicDetailScreen(
                                 ) {
                                     if (destination is DetailDestination.PlaylistDetail) {
                                         DropdownMenuItem(
-                                            text = { Text("Rename Playlist") },
+                                            text = { Text(stringResource(R.string.action_edit_details)) },
                                             leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
                                             onClick = {
                                                 headerMenuExpanded = false
-                                                showRenameDialog = true
+                                                showEditDetailsDialog = true
                                             },
-                                            modifier = Modifier.testTag("detail_rename_playlist_button"),
+                                            modifier = Modifier.testTag("detail_edit_playlist_button"),
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.action_export_m3u)) },
+                                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                            onClick = {
+                                                headerMenuExpanded = false
+                                                onExportPlaylistM3u(destination.playlistId, destination.playlistName)
+                                            },
+                                            modifier = Modifier.testTag("detail_export_m3u_button"),
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.action_export_json)) },
+                                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                            onClick = {
+                                                headerMenuExpanded = false
+                                                onExportPlaylistJson(destination.playlistId, destination.playlistName)
+                                            },
+                                            modifier = Modifier.testTag("detail_export_json_button"),
                                         )
                                     }
                                     if (onlineTrackIds.isNotEmpty() && !allDownloaded) {
@@ -440,13 +505,20 @@ fun CubicDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            val playableTracks = remember(tracks, hiddenMediaIds, destination) {
+                                if (destination is DetailDestination.PlaylistDetail && hiddenMediaIds.isNotEmpty()) {
+                                    tracks.filter { it.mediaId !in hiddenMediaIds }
+                                } else {
+                                    tracks
+                                }
+                            }
                             IconButton(
                                 onClick = {
-                                    if (tracks.isNotEmpty()) {
-                                        onPlayTracks(tracks.map(SongEntity::toAudioTrack).shuffled(), 0)
+                                    if (playableTracks.isNotEmpty()) {
+                                        onPlayTracks(playableTracks.map(SongEntity::toAudioTrack).shuffled(), 0)
                                     }
                                 },
-                                enabled = tracks.isNotEmpty(),
+                                enabled = playableTracks.isNotEmpty(),
                                 modifier = Modifier.testTag("detail_shuffle_button"),
                             ) {
                                 Icon(
@@ -459,11 +531,11 @@ fun CubicDetailScreen(
 
                             Box(
                                 modifier = Modifier
-                                    .size(54.dp)
+                                    .size(56.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.primary)
-                                    .clickable(enabled = tracks.isNotEmpty()) {
-                                        onPlayTracks(tracks.map(SongEntity::toAudioTrack), 0)
+                                    .clickable(enabled = playableTracks.isNotEmpty()) {
+                                        onPlayTracks(playableTracks.map(SongEntity::toAudioTrack), 0)
                                     }
                                     .testTag("detail_play_all_button"),
                                 contentAlignment = Alignment.Center,
@@ -547,23 +619,50 @@ fun CubicDetailScreen(
             }
         } else {
             itemsIndexed(tracks, key = { _, s -> s.mediaId }) { index, song ->
-                BorderlessLocalTrackRow(
-                    song = song,
-                    isActive = song.mediaId == activeMediaId,
-                    showArtwork = destination is DetailDestination.PlaylistDetail,
-                    downloadState = resolveTrackDownloadState(song.mediaId, activeDownloads, downloadEntries),
-                    canRemoveFromPlaylist = destination is DetailDestination.PlaylistDetail,
-                    onClick = { onPlayTracks(tracks.map(SongEntity::toAudioTrack), index) },
+                val audioTrack = song.toAudioTrack()
+                val isHidden = destination is DetailDestination.PlaylistDetail && hiddenMediaIds.contains(song.mediaId)
+                SwipeableTrackRow(
+                    isFavorite = song.isFavorite,
+                    onAddToQueue = { onAddToQueue(audioTrack) },
                     onToggleFavorite = { onToggleFavorite(song.mediaId) },
-                    onRemoveFromPlaylist = {
-                        if (destination is DetailDestination.PlaylistDetail) {
-                            onRemoveFromPlaylist(destination.playlistId, song.mediaId)
-                        }
-                    },
-                    onDownloadTrack = { onDownloadTrack(song.toAudioTrack()) },
-                    onRemoveDownload = { onRemoveDownload(song.mediaId) },
-                    onCancelDownload = { onCancelDownload(song.mediaId) },
-                )
+                ) {
+                    BorderlessLocalTrackRow(
+                        song = song,
+                        isActive = song.mediaId == activeMediaId,
+                        isHidden = isHidden,
+                        showArtwork = destination is DetailDestination.PlaylistDetail,
+                        downloadState = resolveTrackDownloadState(song.mediaId, activeDownloads, downloadEntries),
+                        canRemoveFromPlaylist = destination is DetailDestination.PlaylistDetail,
+                        onClick = {
+                            if (destination is DetailDestination.PlaylistDetail && onPlayPlaylistTrack != null) {
+                                onPlayPlaylistTrack(destination.playlistId, tracks, index)
+                            } else {
+                                onPlayTracks(tracks.map(SongEntity::toAudioTrack), index)
+                            }
+                        },
+                        onToggleFavorite = { onToggleFavorite(song.mediaId) },
+                        onRemoveFromPlaylist = {
+                            if (destination is DetailDestination.PlaylistDetail) {
+                                onRemoveFromPlaylist(destination.playlistId, song.mediaId)
+                            }
+                        },
+                        onDownloadTrack = { onDownloadTrack(audioTrack) },
+                        onRemoveDownload = { onRemoveDownload(song.mediaId) },
+                        onCancelDownload = { onCancelDownload(song.mediaId) },
+                        onStartSongRadio = { onStartSongRadio(audioTrack) },
+                        onOpenTrackOptions = onOpenTrackOptions?.let { opener ->
+                            {
+                                opener(
+                                    TrackOptionsRequest(
+                                        track = audioTrack,
+                                        playlistId = (destination as? DetailDestination.PlaylistDetail)?.playlistId,
+                                        canRemoveFromPlaylist = destination is DetailDestination.PlaylistDetail,
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -576,6 +675,8 @@ private fun LocalArtistDetailPage(
     activeMediaId: String?,
     activeDownloads: Map<String, ActiveDownloadState>,
     downloadEntries: Map<String, DownloadEntryEntity>,
+    followedArtistIds: Set<String>,
+    onToggleFollowArtist: (String, String?) -> Unit,
     onBack: () -> Unit,
     onPlayTracks: (List<AudioTrack>, Int) -> Unit,
     onToggleFavorite: (String) -> Unit,
@@ -583,13 +684,16 @@ private fun LocalArtistDetailPage(
     onDownloadTrack: (AudioTrack) -> Unit,
     onRemoveDownload: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
+    onStartSongRadio: (AudioTrack) -> Unit = {},
+    onOpenTrackOptions: ((TrackOptionsRequest) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val bgColor = MaterialTheme.colorScheme.background
     val heroArtwork = destination.artworkUri ?: tracks.firstOrNull()?.toAudioTrack()?.artworkUri
     var palette by remember(heroArtwork) { mutableStateOf<ArtworkPaletteColors?>(null) }
-    var isFollowing by rememberSaveable(destination.artistName) { mutableStateOf(true) }
+    val artistFollowKey = remember(destination.artistName) { "local:${destination.artistName.trim().lowercase()}" }
+    val isFollowing = followedArtistIds.contains(artistFollowKey)
     var notificationsOn by rememberSaveable(destination.artistName) { mutableStateOf(false) }
     var selectedTab by rememberSaveable(destination.artistName) { mutableStateOf(LocalArtistTab.SONGS) }
 
@@ -678,7 +782,8 @@ private fun LocalArtistDetailPage(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { isFollowing = !isFollowing },
+                                    .clickable { onToggleFollowArtist(artistFollowKey, destination.artistName) }
+                                    .testTag("local_artist_follow_button"),
                             ) {
                                 Text(
                                     text = stringResource(if (isFollowing) R.string.action_following else R.string.action_follow),
@@ -713,7 +818,7 @@ private fun LocalArtistDetailPage(
 
                         Box(
                             modifier = Modifier
-                                .size(50.dp)
+                                .size(56.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary)
                                 .clickable(enabled = tracks.isNotEmpty()) {
@@ -775,6 +880,7 @@ private fun LocalArtistDetailPage(
         when (selectedTab) {
             LocalArtistTab.SONGS -> {
                 itemsIndexed(tracks, key = { _, s -> s.mediaId }) { idx, song ->
+                    val audioTrack = song.toAudioTrack()
                     BorderlessLocalTrackRow(
                         song = song,
                         isActive = song.mediaId == activeMediaId,
@@ -784,9 +890,13 @@ private fun LocalArtistDetailPage(
                         onClick = { onPlayTracks(tracks.map(SongEntity::toAudioTrack), idx) },
                         onToggleFavorite = { onToggleFavorite(song.mediaId) },
                         onRemoveFromPlaylist = {},
-                        onDownloadTrack = { onDownloadTrack(song.toAudioTrack()) },
+                        onDownloadTrack = { onDownloadTrack(audioTrack) },
                         onRemoveDownload = { onRemoveDownload(song.mediaId) },
                         onCancelDownload = { onCancelDownload(song.mediaId) },
+                        onStartSongRadio = { onStartSongRadio(audioTrack) },
+                        onOpenTrackOptions = onOpenTrackOptions?.let { opener ->
+                            { opener(TrackOptionsRequest(track = audioTrack)) }
+                        },
                     )
                 }
             }
@@ -858,6 +968,7 @@ private fun LocalArtistDetailPage(
 private fun BorderlessLocalTrackRow(
     song: SongEntity,
     isActive: Boolean,
+    isHidden: Boolean = false,
     showArtwork: Boolean,
     downloadState: TrackDownloadVisualState,
     canRemoveFromPlaylist: Boolean,
@@ -867,6 +978,8 @@ private fun BorderlessLocalTrackRow(
     onDownloadTrack: () -> Unit,
     onRemoveDownload: () -> Unit,
     onCancelDownload: () -> Unit,
+    onStartSongRadio: () -> Unit = {},
+    onOpenTrackOptions: (() -> Unit)? = null,
 ) {
     val audioTrack = song.toAudioTrack()
     var rowMenuExpanded by remember(song.mediaId) { mutableStateOf(false) }
@@ -881,22 +994,47 @@ private fun BorderlessLocalTrackRow(
         if (showArtwork) {
             TrackArtwork(
                 artworkUri = audioTrack.artworkUri,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier
+                    .size(48.dp)
+                    .alpha(if (isHidden) 0.42f else 1f),
                 shape = RoundedCornerShape(6.dp),
             )
             Spacer(Modifier.width(12.dp))
         }
 
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = song.title,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = if (isActive) MaterialTheme.colorScheme.primary else Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .alpha(if (isHidden) 0.45f else 1f),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = song.title,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (isActive) MaterialTheme.colorScheme.primary else Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (isHidden) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.track_opt_hidden_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(2.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -958,7 +1096,13 @@ private fun BorderlessLocalTrackRow(
 
         Box {
             IconButton(
-                onClick = { rowMenuExpanded = true },
+                onClick = {
+                    if (onOpenTrackOptions != null) {
+                        onOpenTrackOptions()
+                    } else {
+                        rowMenuExpanded = true
+                    }
+                },
                 modifier = Modifier.testTag("detail_menu_${song.mediaId}"),
             ) {
                 Icon(
@@ -994,6 +1138,15 @@ private fun BorderlessLocalTrackRow(
                         rowMenuExpanded = false
                         onToggleFavorite()
                     },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_go_to_song_radio)) },
+                    leadingIcon = { Icon(Icons.Rounded.Radio, contentDescription = null) },
+                    onClick = {
+                        rowMenuExpanded = false
+                        onStartSongRadio()
+                    },
+                    modifier = Modifier.testTag("detail_song_radio_${song.mediaId}"),
                 )
                 if (canRemoveFromPlaylist) {
                     DropdownMenuItem(

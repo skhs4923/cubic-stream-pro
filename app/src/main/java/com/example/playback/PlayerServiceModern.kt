@@ -1,22 +1,39 @@
 package com.example.playback
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaStyleNotificationHelper
 import com.cubicmusic.innertube.InnertubeClientType
 import com.cubicmusic.innertube.InnertubeTrack
+import com.cubicmusic.innertube.SearchFilter
 import com.example.CubicMusicApplication
 import com.example.MainActivity
+import com.example.R
+import com.example.data.AudioTrack
+import com.example.data.TrackSource
 import com.example.data.db.entities.SongEntity
 import com.example.widget.CubicMusicWidgetProvider
 import com.google.common.collect.ImmutableList
@@ -51,6 +68,21 @@ class PlayerServiceModern : MediaLibraryService() {
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var noisyReceiverRegistered: Boolean = false
+    private var customForegroundActive: Boolean = false
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive &&
+                    YouTubeIFrameFallbackBridge.state.value.isPlaying
+                ) {
+                    Timber.i("Audio becoming noisy — pausing YouTube fallback playback")
+                    YouTubeIFrameFallbackBridge.pause()
+                }
+            }
+        }
+    }
 
     private val librarySessionCallback = object : MediaLibrarySession.Callback {
         override fun onGetLibraryRoot(
@@ -60,7 +92,7 @@ class PlayerServiceModern : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<MediaItem>> {
             val root = buildFolderItem(
                 id = ROOT_ID,
-                title = "Cubic Music",
+                title = "Music Stream Pro",
                 mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
             )
             return Futures.immediateFuture(LibraryResult.ofItem(root, params))
@@ -304,8 +336,11 @@ class PlayerServiceModern : MediaLibraryService() {
                     ).getOrNull()
                 }
             },
+            relatedTracksResolver = { seedTrack, existingIds ->
+                fetchRelatedAudioTracks(innertubeRepo, seedTrack, existingIds)
+            },
             onActivePlayerSwapped = { newPlayer ->
-                mediaLibrarySession?.player = newPlayer
+                mediaLibrarySession?.player = wrapPlayerForSession(newPlayer)
             },
             onTrackStartedPlaying = { track ->
                 app?.let { cubicApp ->
@@ -344,18 +379,64 @@ class PlayerServiceModern : MediaLibraryService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        mediaLibrarySession = MediaLibrarySession.Builder(this, engine.currentPlayer, librarySessionCallback)
+        YouTubeIFrameFallbackBridge.onCheckSleepTimerEndOfTrack = {
+            engine.consumeSleepTimerEndOfTrack()
+        }
+        YouTubeIFrameFallbackBridge.onAutoplayTracksNeeded = { seedTrack, existingIds ->
+            fetchRelatedAudioTracks(innertubeRepo, seedTrack, existingIds)
+        }
+
+        mediaLibrarySession = MediaLibrarySession.Builder(
+            this,
+            wrapPlayerForSession(engine.currentPlayer),
+            librarySessionCallback,
+        )
             .setId("cubic_music_modern_session")
             .setSessionActivity(sessionActivityIntent)
             .build()
 
         PlaybackServiceBridge.attachEngine(engine)
         registerNetworkRecoveryCallback()
+        registerBecomingNoisyReceiver()
 
-        // Keep Homescreen AppWidgets automatically synced with live playback state
+        // Host & keep YouTubeIFrameFallbackBridge alive in the service + foreground notification
+        serviceScope.launch {
+            YouTubeIFrameFallbackBridge.state
+                .distinctUntilChangedBy {
+                    listOf(it.isActive, it.videoId, it.track?.title, it.track?.artist, it.isPlaying, it.isBuffering)
+                }
+                .collectLatest { ytState ->
+                    if (ytState.isActive && !ytState.videoId.isNullOrBlank()) {
+                        YouTubeIFrameFallbackBridge.ensureBackgroundWebView(applicationContext)
+                        if (ytState.isPlaying || ytState.isBuffering) {
+                            YouTubeIFrameFallbackBridge.keepAliveInBackground()
+                        }
+                        postPlaybackForegroundNotification(ytState = ytState)
+                    } else if (customForegroundActive) {
+                        val exoActive = engine.currentPlayer.playWhenReady && engine.currentPlayer.mediaItemCount > 0
+                        if (!exoActive) {
+                            customForegroundActive = false
+                            runCatching {
+                                ServiceCompat.stopForeground(this@PlayerServiceModern, ServiceCompat.STOP_FOREGROUND_DETACH)
+                            }
+                        } else {
+                            customForegroundActive = false
+                        }
+                    }
+                }
+        }
+
+        // Keep Homescreen AppWidgets automatically synced with live ExoPlayer & YouTube IFrame playback state
         serviceScope.launch {
             PlaybackServiceBridge.playbackState
                 .distinctUntilChangedBy { Triple(it.currentTrack?.mediaId, it.isPlaying, it.activeDeckLabel) }
+                .collectLatest {
+                    CubicMusicWidgetProvider.requestUpdate(applicationContext)
+                }
+        }
+        serviceScope.launch {
+            YouTubeIFrameFallbackBridge.state
+                .distinctUntilChangedBy { Triple(it.isActive, it.track?.mediaId, it.isPlaying) }
                 .collectLatest {
                     CubicMusicWidgetProvider.requestUpdate(applicationContext)
                 }
@@ -370,9 +451,174 @@ class PlayerServiceModern : MediaLibraryService() {
             serviceScope.launch {
                 app.offlineAndCachePreferences.settingsFlow.collectLatest { storage ->
                     engine.updateStorageSettings(storage)
+                    innertubeRepo?.setDataSaverEnabled(storage.dataSaverEnabled)
+                    YouTubeIFrameFallbackBridge.setAutoplayEnabled(storage.autoplayEnabled)
                     app.downloadAndCacheManager.updateMaxCacheSizeBytes(storage.maxPlaybackCacheBytes)
                 }
             }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_YT_PLAY_PAUSE -> {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    YouTubeIFrameFallbackBridge.togglePlayPause()
+                } else {
+                    engine.togglePlayPause()
+                }
+            }
+            ACTION_YT_NEXT -> {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    YouTubeIFrameFallbackBridge.skipToNext()
+                } else {
+                    engine.skipToNext()
+                }
+            }
+            ACTION_YT_PREV -> {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    YouTubeIFrameFallbackBridge.skipToPrevious()
+                } else {
+                    engine.skipToPrevious()
+                }
+            }
+        }
+        val ytState = YouTubeIFrameFallbackBridge.state.value
+        if (ytState.isActive) {
+            YouTubeIFrameFallbackBridge.ensureBackgroundWebView(applicationContext)
+            postPlaybackForegroundNotification(ytState = ytState)
+        } else if (intent != null && (!engine.currentPlayer.playWhenReady || engine.currentPlayer.mediaItemCount == 0)) {
+            // Satisfy startForegroundService() 5-second contract safely when promoting before stream resolves
+            postPlaybackForegroundNotification(ytState = null)
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun registerBecomingNoisyReceiver() {
+        if (noisyReceiverRegistered) return
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                becomingNoisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            noisyReceiverRegistered = true
+        }.onFailure { Timber.w(it, "Unable to register ACTION_AUDIO_BECOMING_NOISY receiver") }
+    }
+
+    private fun postPlaybackForegroundNotification(ytState: YouTubeIFrameState?) {
+        val activeTrack = ytState?.takeIf { it.isActive }?.track ?: engine.uiState.value.currentTrack
+        val isPlaying = ytState?.takeIf { it.isActive }?.isPlaying ?: engine.uiState.value.isPlaying
+        val isBuffering = ytState?.takeIf { it.isActive }?.isBuffering ?: engine.uiState.value.isBuffering
+
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val prevPending = PendingIntent.getService(
+            this,
+            101,
+            Intent(this, PlayerServiceModern::class.java).setAction(ACTION_YT_PREV),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val playPausePending = PendingIntent.getService(
+            this,
+            102,
+            Intent(this, PlayerServiceModern::class.java).setAction(ACTION_YT_PLAY_PAUSE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val nextPending = PendingIntent.getService(
+            this,
+            103,
+            Intent(this, PlayerServiceModern::class.java).setAction(ACTION_YT_NEXT),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val builder = NotificationCompat.Builder(this, CubicMusicApplication.PLAYBACK_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_widget_music)
+            .setContentTitle(activeTrack?.title ?: getString(R.string.app_name))
+            .setContentText(
+                when {
+                    isBuffering && activeTrack != null -> "Buffering • ${activeTrack.artist}"
+                    activeTrack != null -> activeTrack.artist
+                    else -> getString(R.string.widget_default_title)
+                },
+            )
+            .setContentIntent(contentIntent)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(isPlaying || isBuffering)
+            .setOnlyAlertOnce(true)
+            .addAction(R.drawable.ic_widget_prev, getString(R.string.cd_skip_previous), prevPending)
+            .addAction(
+                if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
+                if (isPlaying) getString(R.string.cd_pause) else getString(R.string.cd_play),
+                playPausePending,
+            )
+            .addAction(R.drawable.ic_widget_next, getString(R.string.cd_skip_next), nextPending)
+
+        mediaLibrarySession?.let { session ->
+            builder.setStyle(
+                MediaStyleNotificationHelper.MediaStyle(session)
+                    .setShowActionsInCompactView(0, 1, 2),
+            )
+        }
+
+        val foregroundType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        } else {
+            0
+        }
+        runCatching {
+            ServiceCompat.startForeground(this, PLAYBACK_FOREGROUND_NOTIFICATION_ID, builder.build(), foregroundType)
+            customForegroundActive = true
+        }.onFailure { err ->
+            Timber.w(err, "Unable to promote PlayerServiceModern foreground notification")
+        }
+    }
+
+    private suspend fun fetchRelatedAudioTracks(
+        innertubeRepo: com.example.data.repository.InnertubeRepository?,
+        seedTrack: AudioTrack,
+        existingIds: Set<String>,
+    ): List<AudioTrack> {
+        if (innertubeRepo == null) return emptyList()
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val rawRelated: List<InnertubeTrack> = runCatching {
+                val direct = if (!seedTrack.isLocal && !seedTrack.mediaId.startsWith("local_") && !seedTrack.mediaId.startsWith("saf_")) {
+                    innertubeRepo.getRelatedTracks(seedTrack.mediaId)
+                } else {
+                    emptyList()
+                }
+                if (direct.isNotEmpty()) {
+                    direct
+                } else {
+                    val query = "${seedTrack.title} ${seedTrack.artist}".trim()
+                    innertubeRepo.search(query, SearchFilter.SONGS).tracks
+                }
+            }.getOrDefault(emptyList())
+
+            rawRelated
+                .filter { it.mediaId.isNotBlank() && it.mediaId != seedTrack.mediaId && it.mediaId !in existingIds }
+                .distinctBy { it.mediaId }
+                .take(8)
+                .map { yt ->
+                    AudioTrack(
+                        mediaId = yt.mediaId,
+                        uri = "https://music.youtube.com/watch?v=${yt.mediaId}",
+                        title = yt.title,
+                        artist = yt.artists.joinToString(", ").ifBlank { "Unknown Artist" },
+                        album = yt.album ?: "Radio Mix",
+                        durationMs = yt.durationMs,
+                        artworkUri = yt.thumbnailUrl,
+                        source = TrackSource.QUICK_PICKS,
+                    )
+                }
         }
     }
 
@@ -403,13 +649,165 @@ class PlayerServiceModern : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaLibrarySession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        val yt = YouTubeIFrameFallbackBridge.state.value
+        val ytPlaying = yt.isActive && (yt.isPlaying || yt.isBuffering)
+        val exoPlaying = player != null && player.playWhenReady && player.mediaItemCount > 0
+        if (!ytPlaying && !exoPlaying) {
             stopSelf()
+        }
+    }
+
+    private fun wrapPlayerForSession(delegate: Player): Player {
+        return object : ForwardingPlayer(delegate) {
+            override fun getMediaMetadata(): MediaMetadata {
+                val yt = YouTubeIFrameFallbackBridge.state.value
+                val track = yt.track
+                return if (yt.isActive && track != null) {
+                    track.toMediaItem().mediaMetadata
+                } else {
+                    super.getMediaMetadata()
+                }
+            }
+
+            override fun getCurrentMediaItem(): MediaItem? {
+                val yt = YouTubeIFrameFallbackBridge.state.value
+                val track = yt.track
+                return if (yt.isActive && track != null) {
+                    track.toMediaItem()
+                } else {
+                    super.getCurrentMediaItem()
+                }
+            }
+
+            override fun isPlaying(): Boolean {
+                val yt = YouTubeIFrameFallbackBridge.state.value
+                return if (yt.isActive) yt.isPlaying else super.isPlaying()
+            }
+
+            override fun getPlayWhenReady(): Boolean {
+                val yt = YouTubeIFrameFallbackBridge.state.value
+                return if (yt.isActive) (yt.isPlaying || yt.isBuffering) else super.getPlayWhenReady()
+            }
+
+            override fun getPlaybackState(): Int {
+                val yt = YouTubeIFrameFallbackBridge.state.value
+                return if (yt.isActive) {
+                    if (yt.isBuffering) Player.STATE_BUFFERING else Player.STATE_READY
+                } else {
+                    super.getPlaybackState()
+                }
+            }
+
+            override fun getCurrentPosition(): Long {
+                val yt = YouTubeIFrameFallbackBridge.state.value
+                return if (yt.isActive) yt.positionMs.coerceAtLeast(0L) else super.getCurrentPosition()
+            }
+
+            override fun getContentPosition(): Long {
+                val yt = YouTubeIFrameFallbackBridge.state.value
+                return if (yt.isActive) yt.positionMs.coerceAtLeast(0L) else super.getContentPosition()
+            }
+
+            override fun getDuration(): Long {
+                val yt = YouTubeIFrameFallbackBridge.state.value
+                return if (yt.isActive) {
+                    yt.durationMs.takeIf { it > 0L } ?: C.TIME_UNSET
+                } else {
+                    super.getDuration()
+                }
+            }
+
+            override fun play() {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    YouTubeIFrameFallbackBridge.play()
+                } else {
+                    super.play()
+                }
+            }
+
+            override fun pause() {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    YouTubeIFrameFallbackBridge.pause()
+                } else {
+                    super.pause()
+                }
+            }
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    if (playWhenReady) {
+                        YouTubeIFrameFallbackBridge.play()
+                    } else {
+                        YouTubeIFrameFallbackBridge.pause()
+                    }
+                } else {
+                    super.setPlayWhenReady(playWhenReady)
+                }
+            }
+
+            override fun seekTo(positionMs: Long) {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    YouTubeIFrameFallbackBridge.seekTo(positionMs)
+                } else {
+                    super.seekTo(positionMs)
+                }
+            }
+
+            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    if (mediaItemIndex == YouTubeIFrameFallbackBridge.state.value.currentIndex) {
+                        YouTubeIFrameFallbackBridge.seekTo(positionMs)
+                    } else {
+                        YouTubeIFrameFallbackBridge.jumpToQueueIndex(mediaItemIndex)
+                    }
+                } else {
+                    super.seekTo(mediaItemIndex, positionMs)
+                }
+            }
+
+            override fun seekToNext() {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    YouTubeIFrameFallbackBridge.skipToNext()
+                } else {
+                    super.seekToNext()
+                }
+            }
+
+            override fun seekToNextMediaItem() {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    YouTubeIFrameFallbackBridge.skipToNext()
+                } else {
+                    super.seekToNextMediaItem()
+                }
+            }
+
+            override fun seekToPrevious() {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    YouTubeIFrameFallbackBridge.skipToPrevious()
+                } else {
+                    super.seekToPrevious()
+                }
+            }
+
+            override fun seekToPreviousMediaItem() {
+                if (YouTubeIFrameFallbackBridge.state.value.isActive) {
+                    YouTubeIFrameFallbackBridge.skipToPrevious()
+                } else {
+                    super.seekToPreviousMediaItem()
+                }
+            }
         }
     }
 
     override fun onDestroy() {
         Timber.i("PlayerServiceModern shutting down…")
+        if (noisyReceiverRegistered) {
+            runCatching { unregisterReceiver(becomingNoisyReceiver) }
+            noisyReceiverRegistered = false
+        }
+        YouTubeIFrameFallbackBridge.onCheckSleepTimerEndOfTrack = null
+        YouTubeIFrameFallbackBridge.onAutoplayTracksNeeded = null
+        YouTubeIFrameFallbackBridge.detachAndDestroyWebView()
         networkCallback?.let { cb ->
             runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
         }
@@ -430,5 +828,9 @@ class PlayerServiceModern : MediaLibraryService() {
         private const val NODE_RECENT = "cubic_recent"
         private const val NODE_ALL_SONGS = "cubic_all_songs"
         private const val PREFIX_PLAYLIST = "cubic_playlist:"
+        private const val PLAYBACK_FOREGROUND_NOTIFICATION_ID = 4102
+        const val ACTION_YT_PLAY_PAUSE = "com.example.playback.ACTION_YT_PLAY_PAUSE"
+        const val ACTION_YT_NEXT = "com.example.playback.ACTION_YT_NEXT"
+        const val ACTION_YT_PREV = "com.example.playback.ACTION_YT_PREV"
     }
 }

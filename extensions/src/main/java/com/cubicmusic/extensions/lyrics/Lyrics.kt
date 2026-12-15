@@ -4,10 +4,13 @@ import com.cubicmusic.extensions.LyricsLine
 import com.cubicmusic.extensions.LyricsProviderId
 import com.cubicmusic.extensions.LyricsResult
 import com.cubicmusic.extensions.WordTiming
+import com.cubicmusic.innertube.InnertubeClientType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
@@ -15,13 +18,103 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+data class NormalizedLyricsQuery(
+    val cleanTitle: String,
+    val cleanArtist: String,
+    val simplifiedTitle: String,
+    val primaryArtist: String,
+)
+
+data class TimedTextTrack(
+    val langCode: String,
+    val name: String = "",
+    val kind: String = "",
+)
+
 /**
- * Multi-provider synced, unsynced, and word-by-word karaoke Lyrics engine with:
- * - LRCLIB primary synced/plain provider
- * - SimpMusic API fallback + explicit manual "Fetch from SimpMusic" trigger
- * - YouTube TimedText caption fallback
- * - Built-in Romanization (Japanese Kana, Korean Hangul, Cyrillic, Greek)
- * - Built-in Lyric Translation & LRC serialization for inline user editing
+ * Strips YouTube/streaming metadata noise from song titles and artist names before lyrics lookup
+ * and builds a secondary simplified query for fallback matching.
+ */
+object LyricsQueryNormalizer {
+
+    private val BRACKET_NOISE_REGEX = Regex(
+        """[\(\[\{]\s*(?:official\s*(?:music\s*)?(?:video|audio|lyric(?:al)?\s*video|visualizer|hd|4k)?|lyric(?:s|al)?(?:\s*video)?|full\s*(?:video|song|audio)|video\s*song|audio\s*song|audio\s*only|music\s*video|visualizer|hd|4k|hq|remaster(?:ed)?(?:\s*\d{4})?|live(?:\s*performance)?|explicit|clean|slowed|reverb|sped\s*up|from\s*["'“”]?[^)\]}]*["'“”]?|feat\.?[^)\]}]*|ft\.?[^)\]}]*|featuring[^)\]}]*)\s*[\)\]\}]""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val FROM_MOVIE_SUFFIX_REGEX = Regex(
+        """(?:\s*[-–—|•]\s*|\s+)from\s+["'“”][^"'“”]+["'“”]""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val FEAT_SUFFIX_REGEX = Regex(
+        """\s+(?:feat\.?|ft\.?|featuring)\s+.+$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PIPE_SUFFIX_REGEX = Regex("""\s*\|.*$""")
+    private val TRAILING_NOISE_WORDS_REGEX = Regex(
+        """\s*[-–—]\s*(?:official\s*(?:video|audio|music\s*video)|lyric(?:s|al)?(?:\s*video)?|full\s*(?:video|song)|video\s*song|hd|4k|topic)\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ARTIST_SUFFIX_REGEX = Regex("""\s*(?:-\s*topic|vevo|official)\s*$""", RegexOption.IGNORE_CASE)
+    private val EXTRA_PUNCT_REGEX = Regex("""[•★☆♪♫~]+""")
+    private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
+
+    fun normalize(title: String, artist: String): NormalizedLyricsQuery {
+        var cleanTitle = title.trim()
+        // Repeatedly strip bracketed noise blocks (e.g. "(Official Video) [4K]")
+        repeat(3) {
+            cleanTitle = BRACKET_NOISE_REGEX.replace(cleanTitle, " ")
+        }
+        cleanTitle = FROM_MOVIE_SUFFIX_REGEX.replace(cleanTitle, " ")
+        cleanTitle = PIPE_SUFFIX_REGEX.replace(cleanTitle, " ")
+        cleanTitle = TRAILING_NOISE_WORDS_REGEX.replace(cleanTitle, " ")
+        cleanTitle = FEAT_SUFFIX_REGEX.replace(cleanTitle, " ")
+        cleanTitle = EXTRA_PUNCT_REGEX.replace(cleanTitle, " ")
+        cleanTitle = MULTI_SPACE_REGEX.replace(cleanTitle, " ").trim().trim('-', '–', '—', ':', '"', '\'')
+        if (cleanTitle.isBlank()) cleanTitle = title.trim()
+
+        var cleanArtist = artist.trim()
+        cleanArtist = ARTIST_SUFFIX_REGEX.replace(cleanArtist, " ")
+        cleanArtist = FEAT_SUFFIX_REGEX.replace(cleanArtist, " ")
+        cleanArtist = EXTRA_PUNCT_REGEX.replace(cleanArtist, " ")
+        cleanArtist = MULTI_SPACE_REGEX.replace(cleanArtist, " ").trim().trim('-', '–', '—', ',')
+        if (cleanArtist.equals("Unknown Artist", ignoreCase = true) ||
+            cleanArtist.equals("Various Artists", ignoreCase = true)
+        ) {
+            cleanArtist = ""
+        }
+
+        val simplifiedTitle = cleanTitle
+            .substringBefore(" - ")
+            .substringBefore(" – ")
+            .substringBefore(" — ")
+            .substringBefore(" / ")
+            .replace(Regex("""\([^)]*\)|\[[^\]]*]"""), " ")
+            .let { MULTI_SPACE_REGEX.replace(it, " ").trim() }
+            .takeIf { it.length >= 2 }
+            ?: cleanTitle
+
+        val primaryArtist = cleanArtist
+            .split(Regex("""\s*(?:,|&|;|/|\bx\b)\s*""", RegexOption.IGNORE_CASE))
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            .orEmpty()
+
+        return NormalizedLyricsQuery(
+            cleanTitle = cleanTitle,
+            cleanArtist = cleanArtist,
+            simplifiedTitle = simplifiedTitle,
+            primaryArtist = primaryArtist,
+        )
+    }
+}
+
+/**
+ * Universal multi-provider synced, karaoke, and plain-to-synced Lyrics engine:
+ * 1) LRCLIB (`/api/get` -> `/api/search` matching closest duration + simplified retry)
+ * 2) SimpMusic Lyrics API (by videoId -> search + simplified retry)
+ * 3) YouTube Music Innertube `next` + `browse` (`get_lyrics` / `MPLYt_`)
+ * 4) YouTube TimedText dynamic caption track list discovery (multi-language, non-hardcoded)
+ * 5) Lyrics.ovh public plain-lyrics fallback with evenly spaced synthetic timestamps
  */
 class LyricsEngine(
     private val simpMusicBaseUrl: String = "https://api-lyrics.simpmusic.org",
@@ -48,7 +141,9 @@ class LyricsEngine(
             listOf(
                 LyricsProviderId.LRCLIB,
                 LyricsProviderId.SIMPMUSIC,
+                LyricsProviderId.YOUTUBE_MUSIC,
                 LyricsProviderId.YOUTUBE_TIMEDTEXT,
+                LyricsProviderId.LYRICS_OVH,
             )
         }
 
@@ -56,7 +151,9 @@ class LyricsEngine(
             val result = when (provider) {
                 LyricsProviderId.LRCLIB -> fetchFromLrcLib(mediaId, title, artist, album, durationMs)
                 LyricsProviderId.SIMPMUSIC -> fetchFromSimpMusic(mediaId, title, artist, durationMs)
+                LyricsProviderId.YOUTUBE_MUSIC -> fetchFromYouTubeMusicInnertube(mediaId, durationMs)
                 LyricsProviderId.YOUTUBE_TIMEDTEXT -> fetchFromYoutubeTimedText(mediaId)
+                LyricsProviderId.LYRICS_OVH -> fetchFromLyricsOvh(mediaId, title, artist, durationMs)
                 LyricsProviderId.LOCAL_EMBEDDED -> null
             }
             if (result != null && result.lines.isNotEmpty()) {
@@ -66,90 +163,7 @@ class LyricsEngine(
         null
     }
 
-    suspend fun fetchFromSimpMusic(
-        mediaId: String,
-        title: String,
-        artist: String,
-        durationMs: Long = 0L,
-    ): LyricsResult? = withContext(Dispatchers.IO) {
-        try {
-            // 1. Direct videoId lookup on SimpMusic API
-            val directUrl = "$normalizedSimpUrl/v1/${URLEncoder.encode(mediaId, "UTF-8")}"
-            val directReq = Request.Builder()
-                .url(directUrl)
-                .header("Accept", "application/json")
-                .header("User-Agent", USER_AGENT)
-                .get()
-                .build()
-
-            httpClient.newCall(directReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    parseSimpMusicPayload(mediaId, body)?.let { return@withContext it }
-                }
-            }
-
-            // 2. Query search fallback on SimpMusic
-            val query = URLEncoder.encode("$title $artist".trim(), "UTF-8")
-            val durSec = (durationMs / 1000L).coerceAtLeast(0L)
-            val searchUrl = "$normalizedSimpUrl/v1/search?q=$query&duration=$durSec"
-            val searchReq = Request.Builder()
-                .url(searchUrl)
-                .header("Accept", "application/json")
-                .header("User-Agent", USER_AGENT)
-                .get()
-                .build()
-
-            httpClient.newCall(searchReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    parseSimpMusicPayload(mediaId, body)?.let { return@withContext it }
-                }
-            }
-        } catch (t: Throwable) {
-            Timber.w(t, "SimpMusic lyrics lookup failed for %s", mediaId)
-        }
-        null
-    }
-
-    private fun parseSimpMusicPayload(mediaId: String, rawJson: String): LyricsResult? {
-        if (rawJson.isBlank()) return null
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
-        val dataObj = root.optJSONArray("data")?.optJSONObject(0)
-            ?: root.optJSONObject("data")
-            ?: root
-
-        val richSynced = dataObj.optString("richSyncLyrics").takeIf { it.isNotBlank() }
-        val synced = dataObj.optString("syncedLyrics").takeIf { it.isNotBlank() }
-        val plain = dataObj.optString("plainLyrics").takeIf { it.isNotBlank() }
-
-        val rawLrc = richSynced ?: synced
-        if (rawLrc != null) {
-            val parsed = LrcAndKaraokeParser.parseLrc(rawLrc)
-            if (parsed.isNotEmpty()) {
-                return LyricsResult(
-                    mediaId = mediaId,
-                    provider = LyricsProviderId.SIMPMUSIC,
-                    isSynced = true,
-                    hasWordTiming = parsed.any { it.words.isNotEmpty() },
-                    lines = parsed,
-                )
-            }
-        }
-        if (plain != null) {
-            val lines = LrcAndKaraokeParser.parsePlain(plain)
-            if (lines.isNotEmpty()) {
-                return LyricsResult(
-                    mediaId = mediaId,
-                    provider = LyricsProviderId.SIMPMUSIC,
-                    isSynced = false,
-                    hasWordTiming = false,
-                    lines = lines,
-                )
-            }
-        }
-        return null
-    }
+    // ---- Provider 1: LRCLIB ----
 
     private fun fetchFromLrcLib(
         mediaId: String,
@@ -158,43 +172,43 @@ class LyricsEngine(
         album: String?,
         durationMs: Long,
     ): LyricsResult? {
+        val normalized = LyricsQueryNormalizer.normalize(title, artist)
+        val cleanAlbum = album?.trim()?.takeUnless {
+            it.isBlank() || it.equals("Unknown Album", ignoreCase = true) ||
+                it.equals("YouTube Music", ignoreCase = true) || it.equals("Single", ignoreCase = true)
+        }
+
         try {
-            val cleanTitle = URLEncoder.encode(title.trim(), "UTF-8")
-            val cleanArtist = URLEncoder.encode(artist.trim(), "UTF-8")
-            val durationParam = if (durationMs > 0L) "&duration=${durationMs / 1000L}" else ""
-            val albumParam = if (!album.isNullOrBlank()) "&album_name=${URLEncoder.encode(album.trim(), "UTF-8")}" else ""
-
-            val url = "https://lrclib.net/api/get?track_name=$cleanTitle&artist_name=$cleanArtist$albumParam$durationParam"
-            val req = Request.Builder()
-                .url(url)
-                .header("Accept", "application/json")
-                .header("User-Agent", USER_AGENT)
-                .get()
-                .build()
-
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val obj = JSONObject(resp.body?.string().orEmpty())
-                    parseLrcLibEntry(mediaId, obj)?.let { return it }
+            // 1a. Exact /api/get lookup with normalized title + artist
+            if (normalized.cleanArtist.isNotBlank()) {
+                val encTitle = URLEncoder.encode(normalized.cleanTitle, "UTF-8")
+                val encArtist = URLEncoder.encode(normalized.cleanArtist, "UTF-8")
+                val durationParam = if (durationMs > 0L) "&duration=${durationMs / 1000L}" else ""
+                val albumParam = if (cleanAlbum != null) "&album_name=${URLEncoder.encode(cleanAlbum, "UTF-8")}" else ""
+                val getUrl = "https://lrclib.net/api/get?track_name=$encTitle&artist_name=$encArtist$albumParam$durationParam"
+                executeJsonGet(getUrl)?.let { body ->
+                    runCatching { JSONObject(body) }.getOrNull()?.let { obj ->
+                        parseLrcLibEntry(mediaId, obj, durationMs)?.let { return it }
+                    }
                 }
             }
 
-            // Fallback to LRCLIB search endpoint
-            val searchUrl = "https://lrclib.net/api/search?q=${URLEncoder.encode("$title $artist", "UTF-8")}"
-            val searchReq = Request.Builder()
-                .url(searchUrl)
-                .header("Accept", "application/json")
-                .header("User-Agent", USER_AGENT)
-                .get()
-                .build()
-            httpClient.newCall(searchReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val arr = JSONArray(resp.body?.string().orEmpty())
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        parseLrcLibEntry(mediaId, obj)?.let { return it }
-                    }
+            // 1b. /api/search with clean title + artist, then retry with simplified title + primary artist
+            val searchQueries = buildList {
+                add("${normalized.cleanTitle} ${normalized.cleanArtist}".trim())
+                val simplePair = "${normalized.simplifiedTitle} ${normalized.primaryArtist}".trim()
+                if (simplePair.isNotBlank() && simplePair !in this) add(simplePair)
+                if (normalized.simplifiedTitle.isNotBlank() && normalized.simplifiedTitle !in this) {
+                    add(normalized.simplifiedTitle)
                 }
+            }
+
+            for (query in searchQueries) {
+                val searchUrl = "https://lrclib.net/api/search?q=${URLEncoder.encode(query, "UTF-8")}"
+                val body = executeJsonGet(searchUrl) ?: continue
+                val arr = runCatching { JSONArray(body) }.getOrNull() ?: continue
+                val matched = pickBestLrcLibCandidate(mediaId, arr, durationMs)
+                if (matched != null) return matched
             }
         } catch (t: Throwable) {
             Timber.w(t, "LRCLIB lookup failed for %s", title)
@@ -202,7 +216,48 @@ class LyricsEngine(
         return null
     }
 
-    private fun parseLrcLibEntry(mediaId: String, obj: JSONObject): LyricsResult? {
+    private fun pickBestLrcLibCandidate(
+        mediaId: String,
+        arr: JSONArray,
+        durationMs: Long,
+    ): LyricsResult? {
+        val targetSec = if (durationMs > 0L) durationMs / 1000.0 else -1.0
+        var bestStrict: LyricsResult? = null
+        var bestStrictDelta = Double.MAX_VALUE
+        var bestRelaxed: LyricsResult? = null
+        var bestRelaxedDelta = Double.MAX_VALUE
+
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val candidateDurationSec = obj.optDouble("duration", -1.0)
+            val deltaSec = if (targetSec > 0.0 && candidateDurationSec > 0.0) {
+                kotlin.math.abs(candidateDurationSec - targetSec)
+            } else {
+                0.0
+            }
+            val parsed = parseLrcLibEntry(mediaId, obj, durationMs) ?: continue
+            if (targetSec <= 0.0 || candidateDurationSec <= 0.0 || deltaSec <= LRCLIB_MAX_DURATION_DELTA_SEC) {
+                val better = bestStrict == null ||
+                    (!parsed.isSyntheticSync && bestStrict.isSyntheticSync) ||
+                    (parsed.isSyntheticSync == bestStrict.isSyntheticSync && deltaSec < bestStrictDelta)
+                if (better) {
+                    bestStrict = parsed
+                    bestStrictDelta = deltaSec
+                }
+            } else if (deltaSec <= LRCLIB_RELAXED_DURATION_DELTA_SEC) {
+                val better = bestRelaxed == null ||
+                    (!parsed.isSyntheticSync && bestRelaxed.isSyntheticSync) ||
+                    (parsed.isSyntheticSync == bestRelaxed.isSyntheticSync && deltaSec < bestRelaxedDelta)
+                if (better) {
+                    bestRelaxed = parsed
+                    bestRelaxedDelta = deltaSec
+                }
+            }
+        }
+        return bestStrict ?: bestRelaxed
+    }
+
+    private fun parseLrcLibEntry(mediaId: String, obj: JSONObject, durationMs: Long): LyricsResult? {
         val synced = obj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
         val plain = obj.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
         if (synced != null) {
@@ -214,39 +269,209 @@ class LyricsEngine(
                     isSynced = true,
                     hasWordTiming = lines.any { it.words.isNotEmpty() },
                     lines = lines,
+                    isSyntheticSync = false,
                 )
             }
         }
         if (plain != null) {
-            val lines = LrcAndKaraokeParser.parsePlain(plain)
-            if (lines.isNotEmpty()) {
-                return LyricsResult(
-                    mediaId = mediaId,
-                    provider = LyricsProviderId.LRCLIB,
-                    isSynced = false,
-                    hasWordTiming = false,
-                    lines = lines,
-                )
-            }
+            return buildPlainBackedResult(
+                mediaId = mediaId,
+                provider = LyricsProviderId.LRCLIB,
+                rawPlain = plain,
+                durationMs = durationMs,
+            )
         }
         return null
     }
 
-    private fun fetchFromYoutubeTimedText(mediaId: String): LyricsResult? {
-        if (mediaId.startsWith("local_") || mediaId.startsWith("saf_")) return null
+    // ---- Provider 2: SimpMusic Lyrics API ----
+
+    suspend fun fetchFromSimpMusic(
+        mediaId: String,
+        title: String,
+        artist: String,
+        durationMs: Long = 0L,
+    ): LyricsResult? = withContext(Dispatchers.IO) {
+        val normalized = LyricsQueryNormalizer.normalize(title, artist)
+        try {
+            // 2a. Direct videoId lookup on SimpMusic API
+            if (!isLocalOrNonYouTubeId(mediaId)) {
+                val directUrl = "$normalizedSimpUrl/v1/${URLEncoder.encode(mediaId, "UTF-8")}"
+                executeJsonGet(directUrl)?.let { body ->
+                    parseSimpMusicPayload(mediaId, body, durationMs)?.let { return@withContext it }
+                }
+            }
+
+            // 2b. Query search fallback (clean, then simplified)
+            val durSec = (durationMs / 1000L).coerceAtLeast(0L)
+            val queries = listOf(
+                "${normalized.cleanTitle} ${normalized.cleanArtist}".trim(),
+                "${normalized.simplifiedTitle} ${normalized.primaryArtist}".trim(),
+            ).filter { it.isNotBlank() }.distinct()
+
+            for (q in queries) {
+                val searchUrl = "$normalizedSimpUrl/v1/search?q=${URLEncoder.encode(q, "UTF-8")}&duration=$durSec"
+                executeJsonGet(searchUrl)?.let { body ->
+                    parseSimpMusicPayload(mediaId, body, durationMs)?.let { return@withContext it }
+                }
+            }
+        } catch (t: Throwable) {
+            Timber.w(t, "SimpMusic lyrics lookup failed for %s", mediaId)
+        }
+        null
+    }
+
+    private fun parseSimpMusicPayload(mediaId: String, rawJson: String, durationMs: Long): LyricsResult? {
+        if (rawJson.isBlank()) return null
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val dataObj = root.optJSONArray("data")?.optJSONObject(0)
+            ?: root.optJSONObject("data")
+            ?: root
+
+        val richSynced = dataObj.optString("richSyncLyrics").takeIf { it.isNotBlank() && it != "null" }
+        val synced = dataObj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
+        val plain = dataObj.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
+
+        val rawLrc = richSynced ?: synced
+        if (rawLrc != null) {
+            val parsed = LrcAndKaraokeParser.parseLrc(rawLrc)
+            if (parsed.isNotEmpty()) {
+                return LyricsResult(
+                    mediaId = mediaId,
+                    provider = LyricsProviderId.SIMPMUSIC,
+                    isSynced = true,
+                    hasWordTiming = parsed.any { it.words.isNotEmpty() },
+                    lines = parsed,
+                    isSyntheticSync = false,
+                )
+            }
+        }
+        if (plain != null) {
+            return buildPlainBackedResult(
+                mediaId = mediaId,
+                provider = LyricsProviderId.SIMPMUSIC,
+                rawPlain = plain,
+                durationMs = durationMs,
+            )
+        }
+        return null
+    }
+
+    // ---- Provider 3: YouTube Music Innertube browse (get_lyrics / MPLYt_) ----
+
+    private fun fetchFromYouTubeMusicInnertube(mediaId: String, durationMs: Long): LyricsResult? {
+        if (isLocalOrNonYouTubeId(mediaId)) return null
         return try {
-            val url = "https://www.youtube.com/api/timedtext?v=${URLEncoder.encode(mediaId, "UTF-8")}&lang=en&fmt=json3"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", USER_AGENT)
-                .get()
-                .build()
+            val nextPayload = JSONObject().apply {
+                put("videoId", mediaId)
+                put("isAudioOnly", true)
+                put("context", buildWebRemixContext())
+            }
+            val nextJson = postYtmInnertube("next", nextPayload) ?: return null
+            val lyricsBrowseId = extractLyricsBrowseId(nextJson) ?: return null
+
+            val browsePayload = JSONObject().apply {
+                put("browseId", lyricsBrowseId)
+                put("context", buildWebRemixContext())
+            }
+            val browseJson = postYtmInnertube("browse", browsePayload) ?: return null
+            parseYouTubeMusicLyricsPayload(mediaId, browseJson, durationMs)
+        } catch (t: Throwable) {
+            Timber.d(t, "YouTube Music Innertube lyrics unavailable for %s", mediaId)
+            null
+        }
+    }
+
+    private fun buildWebRemixContext(): JSONObject = JSONObject().apply {
+        put(
+            "client",
+            JSONObject().apply {
+                put("clientName", InnertubeClientType.WEB_REMIX.clientName)
+                put("clientVersion", InnertubeClientType.WEB_REMIX.clientVersion)
+                put("hl", "en")
+                put("gl", "US")
+            },
+        )
+    }
+
+    private fun postYtmInnertube(endpoint: String, payload: JSONObject): JSONObject? {
+        val req = Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false")
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .header("User-Agent", WEB_USER_AGENT)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", InnertubeClientType.WEB_REMIX.clientVersion)
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (resp.isSuccessful && body.startsWith("{")) {
+                runCatching { JSONObject(body) }.getOrNull()
+            } else {
+                null
+            }
+        }
+    }
+
+    // ---- Provider 4: YouTube TimedText (Dynamic Track List Discovery) ----
+
+    private fun fetchFromYoutubeTimedText(mediaId: String): LyricsResult? {
+        if (isLocalOrNonYouTubeId(mediaId)) return null
+        val encodedId = URLEncoder.encode(mediaId, "UTF-8")
+        val deviceLang = Locale.getDefault().language
+            .trim()
+            .lowercase(Locale.US)
+            .takeIf { it.isNotBlank() && it.length in 2..5 }
+
+        // 4a. Discover all available caption tracks dynamically via type=list
+        val discoveredTracks = try {
+            val listUrl = "https://www.youtube.com/api/timedtext?type=list&v=$encodedId"
+            val listReq = Request.Builder().url(listUrl).header("User-Agent", WEB_USER_AGENT).get().build()
+            httpClient.newCall(listReq).execute().use { resp ->
+                if (resp.isSuccessful) parseTimedTextTrackList(resp.body?.string().orEmpty()) else emptyList()
+            }
+        } catch (t: Throwable) {
+            Timber.d(t, "TimedText track list fetch failed for %s", mediaId)
+            emptyList()
+        }
+
+        val orderedCandidates: List<TimedTextTrack> = if (discoveredTracks.isNotEmpty()) {
+            rankTimedTextTracks(discoveredTracks, deviceLang)
+        } else {
+            listOfNotNull(deviceLang, "en", "hi", "kn", "ta", "te")
+                .distinct()
+                .map { TimedTextTrack(langCode = it) }
+        }
+
+        for (track in orderedCandidates.take(4)) {
+            val queryParams = buildString {
+                append("v=").append(encodedId)
+                append("&lang=").append(URLEncoder.encode(track.langCode, "UTF-8"))
+                if (track.name.isNotBlank()) {
+                    append("&name=").append(URLEncoder.encode(track.name, "UTF-8"))
+                }
+                if (track.kind.isNotBlank()) {
+                    append("&kind=").append(URLEncoder.encode(track.kind, "UTF-8"))
+                }
+            }
+            // Prefer json3 for word-level timings, then XML fallback
+            fetchTimedTextJson3(mediaId, "https://www.youtube.com/api/timedtext?$queryParams&fmt=json3")?.let { return it }
+            fetchTimedTextXml(mediaId, "https://www.youtube.com/api/timedtext?$queryParams")?.let { return it }
+        }
+        return null
+    }
+
+    private fun fetchTimedTextJson3(mediaId: String, url: String): LyricsResult? {
+        return try {
+            val req = Request.Builder().url(url).header("User-Agent", WEB_USER_AGENT).get().build()
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
+                if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
-                if (!body.startsWith("{")) return null
+                if (!body.startsWith("{")) return@use null
                 val root = JSONObject(body)
-                val events = root.optJSONArray("events") ?: return null
+                val events = root.optJSONArray("events") ?: return@use null
                 val lines = mutableListOf<LyricsLine>()
                 for (i in 0 until events.length()) {
                     val ev = events.optJSONObject(i) ?: continue
@@ -271,7 +496,6 @@ class LyricsEngine(
                     }
                     val lineText = textBuilder.toString().trim()
                     if (lineText.isNotEmpty()) {
-                        // Adjust word end timestamps cleanly to next word start
                         val refinedWords = words.mapIndexed { idx, w ->
                             val nextStart = words.getOrNull(idx + 1)?.startMs ?: (startMs + durMs)
                             w.copy(endMs = nextStart.coerceAtLeast(w.startMs + 100L))
@@ -284,19 +508,89 @@ class LyricsEngine(
                         )
                     }
                 }
-                if (lines.isEmpty()) return null
+                if (lines.isEmpty()) return@use null
                 LyricsResult(
                     mediaId = mediaId,
                     provider = LyricsProviderId.YOUTUBE_TIMEDTEXT,
                     isSynced = true,
                     hasWordTiming = lines.any { it.words.size > 1 },
                     lines = lines,
+                    isSyntheticSync = false,
                 )
             }
-        } catch (t: Throwable) {
-            Timber.d(t, "YouTube timedtext unavailable for %s", mediaId)
+        } catch (_: Throwable) {
             null
         }
+    }
+
+    private fun fetchTimedTextXml(mediaId: String, url: String): LyricsResult? {
+        return try {
+            val req = Request.Builder().url(url).header("User-Agent", WEB_USER_AGENT).get().build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val xml = resp.body?.string().orEmpty()
+                val lines = parseTimedTextXmlBody(xml)
+                if (lines.isEmpty()) return@use null
+                LyricsResult(
+                    mediaId = mediaId,
+                    provider = LyricsProviderId.YOUTUBE_TIMEDTEXT,
+                    isSynced = true,
+                    hasWordTiming = false,
+                    lines = lines,
+                    isSyntheticSync = false,
+                )
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    // ---- Provider 5: Lyrics.ovh Public Plain-Lyrics Fallback ----
+
+    private fun fetchFromLyricsOvh(
+        mediaId: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+    ): LyricsResult? {
+        val normalized = LyricsQueryNormalizer.normalize(title, artist)
+        val pairs = buildList {
+            if (normalized.cleanArtist.isNotBlank() && normalized.cleanTitle.isNotBlank()) {
+                add(normalized.cleanArtist to normalized.cleanTitle)
+            }
+            if (normalized.primaryArtist.isNotBlank() && normalized.simplifiedTitle.isNotBlank()) {
+                val simple = normalized.primaryArtist to normalized.simplifiedTitle
+                if (simple !in this) add(simple)
+            }
+        }
+
+        for ((candArtist, candTitle) in pairs) {
+            try {
+                val encArtist = encodeUrlPathSegment(candArtist)
+                val encTitle = encodeUrlPathSegment(candTitle)
+                val url = "https://api.lyrics.ovh/v1/$encArtist/$encTitle"
+                val body = executeJsonGet(url) ?: continue
+                val obj = runCatching { JSONObject(body) }.getOrNull() ?: continue
+                val rawLyrics = obj.optString("lyrics").takeIf { it.isNotBlank() && it != "null" } ?: continue
+                val cleanedLyrics = rawLyrics
+                    .replace("\r\n", "\n")
+                    .lines()
+                    .dropWhile { it.startsWith("Paroles de la chanson", ignoreCase = true) }
+                    .joinToString("\n")
+                    .trim()
+                if (cleanedLyrics.isNotBlank()) {
+                    buildPlainBackedResult(
+                        mediaId = mediaId,
+                        provider = LyricsProviderId.LYRICS_OVH,
+                        rawPlain = cleanedLyrics,
+                        durationMs = durationMs,
+                    )?.let { return it }
+                }
+            } catch (t: Throwable) {
+                Timber.d(t, "Lyrics.ovh lookup failed for %s - %s", candArtist, candTitle)
+            }
+        }
+        return null
     }
 
     /**
@@ -341,15 +635,231 @@ class LyricsEngine(
         }
     }
 
-    fun romanizeLyrics(lines: List<LyricsLine>): List<LyricsLine> {
-        return lines.map { line ->
-            val romanized = LyricRomanizer.romanize(line.text)
-            if (romanized != line.text) line.copy(romanizedText = romanized) else line
+    fun romanizeLyrics(lines: List<LyricsLine>): List<LyricsLine> =
+        LyricsTransliterator.transliterateLines(lines)
+
+    private fun executeJsonGet(url: String): String? {
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) resp.body?.string() else null
         }
     }
 
+    private fun isLocalOrNonYouTubeId(mediaId: String): Boolean {
+        return mediaId.isBlank() ||
+            mediaId.startsWith("local_") ||
+            mediaId.startsWith("saf_") ||
+            mediaId.startsWith("audius_")
+    }
+
+    private fun encodeUrlPathSegment(segment: String): String =
+        URLEncoder.encode(segment.trim(), "UTF-8").replace("+", "%20")
+
     companion object {
-        private const val USER_AGENT = "CubicMusic/1.0 (Android; Media3)"
+        private const val USER_AGENT = "MusicStreamPro/1.0 (Android; Media3)"
+        private const val WEB_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val LRCLIB_MAX_DURATION_DELTA_SEC = 20.0
+        private const val LRCLIB_RELAXED_DURATION_DELTA_SEC = 35.0
+
+        private val TIMED_TEXT_TRACK_REGEX = Regex("""<track\b([^>]+)/?>""", RegexOption.IGNORE_CASE)
+        private val XML_ATTR_REGEX = Regex("""(\w+)\s*=\s*"([^"]*)"""")
+        private val TIMED_TEXT_NODE_REGEX = Regex(
+            """<text\b[^>]*start="([0-9.]+)"[^>]*(?:dur="([0-9.]+)")?[^>]*>(.*?)</text>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val PREFERRED_TIMEDTEXT_LANGS = listOf(
+            "hi", "kn", "ta", "te", "ml", "mr", "pa", "bn", "gu", "en", "ko", "ja", "es", "fr",
+        )
+
+        /**
+         * Builds a synced [LyricsResult] from plain unsynced lyrics by synthesizing evenly spaced
+         * timestamps across [durationMs] (skipping intro & outro padding) so synced scrolling and
+         * word-by-word karaoke highlighting work seamlessly.
+         */
+        fun buildPlainBackedResult(
+            mediaId: String,
+            provider: LyricsProviderId,
+            rawPlain: String,
+            durationMs: Long,
+        ): LyricsResult? {
+            val plainLines = LrcAndKaraokeParser.parsePlain(rawPlain)
+            if (plainLines.isEmpty()) return null
+            val synthesized = LrcAndKaraokeParser.synthesizeTimestamps(plainLines, durationMs)
+            return LyricsResult(
+                mediaId = mediaId,
+                provider = provider,
+                isSynced = true,
+                hasWordTiming = false,
+                lines = synthesized,
+                isSyntheticSync = true,
+            )
+        }
+
+        fun parseTimedTextTrackList(xml: String): List<TimedTextTrack> {
+            if (xml.isBlank()) return emptyList()
+            val tracks = mutableListOf<TimedTextTrack>()
+            TIMED_TEXT_TRACK_REGEX.findAll(xml).forEach { match ->
+                val attrs = mutableMapOf<String, String>()
+                XML_ATTR_REGEX.findAll(match.groupValues[1]).forEach { attrMatch ->
+                    attrs[attrMatch.groupValues[1].lowercase(Locale.US)] = decodeHtmlEntities(attrMatch.groupValues[2])
+                }
+                val langCode = attrs["lang_code"]?.trim().orEmpty()
+                if (langCode.isNotEmpty()) {
+                    tracks += TimedTextTrack(
+                        langCode = langCode,
+                        name = attrs["name"]?.trim().orEmpty(),
+                        kind = attrs["kind"]?.trim().orEmpty(),
+                    )
+                }
+            }
+            return tracks
+        }
+
+        fun rankTimedTextTracks(
+            tracks: List<TimedTextTrack>,
+            deviceLang: String? = null,
+        ): List<TimedTextTrack> {
+            val priorityLangs = buildList {
+                deviceLang?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }?.let { add(it) }
+                PREFERRED_TIMEDTEXT_LANGS.forEach { if (it !in this) add(it) }
+            }
+            return tracks.sortedWith(
+                compareByDescending<TimedTextTrack> { track ->
+                    var score = 0
+                    val baseLang = track.langCode.lowercase(Locale.US).substringBefore('-')
+                    if (!track.kind.equals("asr", ignoreCase = true)) score += 100
+                    if (track.name.contains("lyric", ignoreCase = true) ||
+                        track.name.contains("music", ignoreCase = true)
+                    ) {
+                        score += 60
+                    }
+                    val langIdx = priorityLangs.indexOf(baseLang)
+                    if (langIdx >= 0) {
+                        score += (priorityLangs.size - langIdx) * 4
+                    }
+                    score
+                },
+            )
+        }
+
+        fun selectBestTimedTextTrack(
+            tracks: List<TimedTextTrack>,
+            deviceLang: String? = null,
+        ): TimedTextTrack? = rankTimedTextTracks(tracks, deviceLang).firstOrNull()
+
+        fun parseTimedTextXmlBody(xml: String): List<LyricsLine> {
+            if (xml.isBlank()) return emptyList()
+            val raw = mutableListOf<Triple<Long, Long, String>>()
+            TIMED_TEXT_NODE_REGEX.findAll(xml).forEach { m ->
+                val startSec = m.groupValues[1].toDoubleOrNull() ?: return@forEach
+                val durSec = m.groupValues[2].toDoubleOrNull() ?: 3.0
+                val text = decodeHtmlEntities(m.groupValues[3])
+                    .replace(Regex("<[^>]+>"), " ")
+                    .replace("\n", " ")
+                    .replace(Regex("\\s{2,}"), " ")
+                    .trim()
+                if (text.isNotEmpty()) {
+                    val startMs = (startSec * 1000.0).toLong().coerceAtLeast(0L)
+                    val endMs = startMs + (durSec * 1000.0).toLong().coerceAtLeast(500L)
+                    raw += Triple(startMs, endMs, text)
+                }
+            }
+            val sorted = raw.sortedBy { it.first }
+            return sorted.mapIndexed { idx, (startMs, endMs, text) ->
+                val nextStart = sorted.getOrNull(idx + 1)?.first
+                val clampedEnd = if (nextStart != null && nextStart > startMs) {
+                    minOf(endMs, nextStart)
+                } else {
+                    endMs
+                }.coerceAtLeast(startMs + 400L)
+                LyricsLine(startMs = startMs, endMs = clampedEnd, text = text)
+            }
+        }
+
+        fun extractLyricsBrowseId(nextJson: JSONObject): String? {
+            fun scan(node: Any?): String? {
+                when (node) {
+                    is JSONObject -> {
+                        val browseId = node.optString("browseId")
+                        if (browseId.startsWith("MPLYt_")) return browseId
+                        val keys = node.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            scan(node.opt(k))?.let { return it }
+                        }
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) {
+                            scan(node.opt(i))?.let { return it }
+                        }
+                    }
+                }
+                return null
+            }
+            return scan(nextJson)
+        }
+
+        fun parseYouTubeMusicLyricsPayload(
+            mediaId: String,
+            browseJson: JSONObject,
+            durationMs: Long,
+        ): LyricsResult? {
+            // Look for musicDescriptionShelfRenderer.description.runs recursively
+            fun findDescriptionText(node: Any?): String? {
+                when (node) {
+                    is JSONObject -> {
+                        val shelf = node.optJSONObject("musicDescriptionShelfRenderer")
+                        if (shelf != null) {
+                            val runs = shelf.optJSONObject("description")?.optJSONArray("runs")
+                            if (runs != null && runs.length() > 0) {
+                                val sb = StringBuilder()
+                                for (i in 0 until runs.length()) {
+                                    sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                                }
+                                val joined = sb.toString().trim()
+                                if (joined.isNotBlank()) return joined
+                            }
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) {
+                            findDescriptionText(node.opt(keys.next()))?.let { return it }
+                        }
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) {
+                            findDescriptionText(node.opt(i))?.let { return it }
+                        }
+                    }
+                }
+                return null
+            }
+
+            val rawText = findDescriptionText(browseJson) ?: return null
+            if (rawText.equals("Lyrics not available", ignoreCase = true)) return null
+            return buildPlainBackedResult(
+                mediaId = mediaId,
+                provider = LyricsProviderId.YOUTUBE_MUSIC,
+                rawPlain = rawText,
+                durationMs = durationMs,
+            )
+        }
+
+        private fun decodeHtmlEntities(input: String): String {
+            return input
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+        }
     }
 }
 
@@ -423,6 +933,47 @@ object LrcAndKaraokeParser {
             }
     }
 
+    /**
+     * Synthesizes evenly spaced timestamps across [durationMs] for plain unsynced lyrics,
+     * skipping intro & outro padding so scrolling and karaoke highlighting follow the track smoothly.
+     */
+    fun synthesizeTimestamps(
+        plainLines: List<LyricsLine>,
+        durationMs: Long,
+    ): List<LyricsLine> {
+        if (plainLines.isEmpty()) return emptyList()
+        val effectiveDurationMs = if (durationMs > 15_000L) {
+            durationMs
+        } else {
+            (plainLines.size * 3_500L + 14_000L).coerceAtLeast(60_000L)
+        }
+        val introPadMs = (effectiveDurationMs * 0.08).toLong().coerceIn(2_000L, 12_000L)
+        val outroPadMs = (effectiveDurationMs * 0.06).toLong().coerceIn(2_000L, 10_000L)
+        val activeWindowMs = (effectiveDurationMs - introPadMs - outroPadMs).coerceAtLeast(plainLines.size * 500L)
+
+        // Blend uniform spacing (60%) with gentle line-length weighting (40%) for natural pacing
+        val uniformWeight = 1.0
+        val avgChars = plainLines.map { it.text.length.coerceAtLeast(4) }.average().coerceAtLeast(4.0)
+        val weights = plainLines.map { line ->
+            0.6 * uniformWeight + 0.4 * (line.text.length.coerceAtLeast(4) / avgChars)
+        }
+        val totalWeight = weights.sum().coerceAtLeast(1.0)
+
+        var cursor = introPadMs.toDouble()
+        val windowEndMs = introPadMs + activeWindowMs
+        return plainLines.mapIndexed { idx, line ->
+            val slice = activeWindowMs * (weights[idx] / totalWeight)
+            val startMs = cursor.toLong()
+            cursor += slice
+            val endMs = if (idx == plainLines.lastIndex) {
+                windowEndMs
+            } else {
+                cursor.toLong().coerceAtLeast(startMs + 400L)
+            }
+            line.copy(startMs = startMs, endMs = endMs)
+        }
+    }
+
     fun serializeToLrc(lines: List<LyricsLine>): String {
         return lines.joinToString("\n") { line ->
             if (line.startMs <= 0L && line.endMs <= 0L) {
@@ -451,74 +1002,8 @@ object LrcAndKaraokeParser {
 }
 
 /**
- * Offline script transliterator for Japanese Kana, Korean Hangul, Cyrillic, and Greek lyrics.
+ * Backwards-compatible wrapper delegating to [LyricsTransliterator].
  */
 object LyricRomanizer {
-
-    private val HANGUL_INITIALS = arrayOf(
-        "g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h",
-    )
-    private val HANGUL_MEDIALS = arrayOf(
-        "a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i",
-    )
-    private val HANGUL_FINALS = arrayOf(
-        "", "k", "k", "k", "n", "n", "n", "t", "l", "l", "l", "l", "l", "l", "l", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t",
-    )
-
-    private val KANA_MAP = mapOf(
-        'あ' to "a", 'い' to "i", 'う' to "u", 'え' to "e", 'お' to "o",
-        'か' to "ka", 'き' to "ki", 'く' to "ku", 'け' to "ke", 'こ' to "ko",
-        'さ' to "sa", 'し' to "shi", 'す' to "su", 'せ' to "se", 'そ' to "so",
-        'た' to "ta", 'ち' to "chi", 'つ' to "tsu", 'て' to "te", 'と' to "to",
-        'な' to "na", 'に' to "ni", 'ぬ' to "nu", 'ね' to "ne", 'の' to "no",
-        'は' to "ha", 'ひ' to "hi", 'ふ' to "fu", 'へ' to "he", 'ほ' to "ho",
-        'ま' to "ma", 'み' to "mi", 'む' to "mu", 'め' to "me", 'も' to "mo",
-        'や' to "ya", 'ゆ' to "yu", 'よ' to "yo",
-        'ら' to "ra", 'り' to "ri", 'る' to "ru", 'れ' to "re", 'ろ' to "ro",
-        'わ' to "wa", 'を' to "wo", 'ん' to "n",
-        'が' to "ga", 'ぎ' to "gi", 'ぐ' to "gu", 'げ' to "ge", 'ご' to "go",
-        'ざ' to "za", 'じ' to "ji", 'ず' to "zu", 'ぜ' to "ze", 'ぞ' to "zo",
-        'だ' to "da", 'ぢ' to "ji", 'づ' to "zu", 'で' to "de", 'ど' to "do",
-        'ば' to "ba", 'び' to "bi", 'ぶ' to "bu", 'べ' to "be", 'ぼ' to "bo",
-        'ぱ' to "pa", 'ぴ' to "pi", 'ぷ' to "pu", 'ぺ' to "pe", 'ぽ' to "po",
-    )
-
-    private val CYRILLIC_MAP = mapOf(
-        'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d", 'е' to "e", 'ё' to "yo",
-        'ж' to "zh", 'з' to "z", 'и' to "i", 'й' to "y", 'к' to "k", 'л' to "l", 'м' to "m",
-        'н' to "n", 'о' to "o", 'п' to "p", 'р' to "r", 'с' to "s", 'т' to "t", 'у' to "u",
-        'ф' to "f", 'х' to "kh", 'ц' to "ts", 'ч' to "ch", 'ш' to "sh", 'щ' to "shch",
-        'ы' to "y", 'э' to "e", 'ю' to "yu", 'я' to "ya", 'ь' to "", 'ъ' to "",
-    )
-
-    fun romanize(input: String): String {
-        val sb = StringBuilder(input.length * 2)
-        for (ch in input) {
-            val code = ch.code
-            when {
-                // Korean Hangul Syllables U+AC00..U+D7A3
-                code in 0xAC00..0xD7A3 -> {
-                    val sIndex = code - 0xAC00
-                    val initial = sIndex / (21 * 28)
-                    val medial = (sIndex % (21 * 28)) / 28
-                    val finalCons = sIndex % 28
-                    sb.append(HANGUL_INITIALS[initial])
-                    sb.append(HANGUL_MEDIALS[medial])
-                    sb.append(HANGUL_FINALS[finalCons])
-                }
-                // Katakana U+30A1..U+30F6 -> shift to Hiragana
-                code in 0x30A1..0x30F6 -> {
-                    val hira = (code - 0x60).toChar()
-                    sb.append(KANA_MAP[hira] ?: ch)
-                }
-                KANA_MAP.containsKey(ch) -> sb.append(KANA_MAP[ch])
-                CYRILLIC_MAP.containsKey(ch.lowercaseChar()) -> {
-                    val mapped = CYRILLIC_MAP[ch.lowercaseChar()].orEmpty()
-                    sb.append(if (ch.isUpperCase()) mapped.replaceFirstChar { it.uppercase() } else mapped)
-                }
-                else -> sb.append(ch)
-            }
-        }
-        return sb.toString()
-    }
+    fun romanize(input: String): String = LyricsTransliterator.transliterate(input)
 }

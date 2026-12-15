@@ -8,7 +8,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -144,9 +143,10 @@ fun CubicTvConsoleScreen(
                     tint = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "Cubic TV",
-                    style = MaterialTheme.typography.titleLarge,
+                    text = "Music Stream Pro",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 2,
                 )
             }
 
@@ -169,7 +169,7 @@ fun CubicTvConsoleScreen(
                 onClick = { selectedSection = 2 },
             )
             TvNavButton(
-                label = "Cubic Rewind",
+                label = "Music Rewind",
                 icon = Icons.Rounded.AutoAwesome,
                 selected = false,
                 onClick = onOpenRewind,
@@ -229,7 +229,7 @@ fun CubicTvConsoleScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = if (track != null) "NOW PLAYING • ${playbackState.activeDeckLabel.uppercase()}" else "CUBIC MUSIC TV",
+                                text = if (track != null) "NOW PLAYING" else "CUBIC MUSIC TV",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -242,7 +242,7 @@ fun CubicTvConsoleScreen(
                             )
                             Text(
                                 text = track?.let { "${it.artist} • ${formatDurationMs(playbackState.positionMs)} / ${formatDurationMs(playbackState.durationMs)}" }
-                                    ?: "Audius Hi-Fi streaming & local Room library ready",
+                                    ?: "Online streaming & local library ready",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -287,14 +287,14 @@ fun CubicTvConsoleScreen(
                 item(key = "tv_quick_picks_shelf") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = "Trending on Audius",
+                            text = "Quick Picks",
                             style = MaterialTheme.typography.titleLarge,
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             items(quickPicks.take(12), key = { it.mediaId }) { track ->
                                 TvMediaCard(
                                     title = track.title,
-                                    subtitle = track.artists.joinToString(", ").ifBlank { "Audius" },
+                                    subtitle = track.artists.joinToString(", ").ifBlank { "Featured Artist" },
                                     artworkUri = track.thumbnailUrl,
                                     onClick = { onPlayOnlineTrack(track) },
                                 )
@@ -374,7 +374,6 @@ private fun TvNavButton(
         modifier = Modifier
             .fillMaxWidth()
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
@@ -414,7 +413,6 @@ private fun TvMediaCard(
         modifier = Modifier
             .width(176.dp)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .border(
                 width = if (focused) 2.5.dp else 1.dp,
                 color = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
