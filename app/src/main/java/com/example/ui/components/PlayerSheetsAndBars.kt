@@ -1445,6 +1445,37 @@ fun NowPlayingOverlay(
 
                     Spacer(Modifier.height(14.dp))
 
+                    val tunedLabel = remember(track.mediaId, track.uri, track.resolvedClientName) {
+                        when {
+                            !track.resolvedClientName.isNullOrBlank() -> track.resolvedClientName
+                            track.uri.startsWith("ytiframe://") -> "YOUTUBE_IFRAME"
+                            track.isLocal -> "LOCAL_OFFLINE"
+                            else -> "DIRECT_STREAM"
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Tuned: $tunedLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.testTag("now_playing_tuned_streamer_label"),
+                        )
+                        TextButton(
+                            onClick = onOpenDsp,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text(
+                                text = "Switch Streamer",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = SpotifyGreen,
+                            )
+                        }
+                    }
+
                     // 6. Spotify Output Device Bar: Live connected device in green (#1DB954) on left; Share & Queue on right
                     Row(
                         modifier = Modifier.fillMaxWidth(),

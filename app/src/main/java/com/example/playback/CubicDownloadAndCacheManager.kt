@@ -711,6 +711,7 @@ class CubicDownloadAndCacheManager(
                     source = TrackSource.PLAYLIST,
                     forceRefresh = attempt > 1,
                     excludeClients = excludedClients,
+                    timeoutMs = null,
                 )
                 val resolved = resolvedResult.getOrElse { err ->
                     val errMsg = err.message ?: "Stream resolution failed"
@@ -743,6 +744,7 @@ class CubicDownloadAndCacheManager(
                             source = TrackSource.PLAYLIST,
                             forceRefresh = true,
                             excludeClients = excludedClients,
+                            timeoutMs = null,
                         ).getOrNull()
                         if (altRes != null && (altRes.uri.startsWith("http://") || altRes.uri.startsWith("https://"))) {
                             effectiveResolved = altRes.copy(mediaId = mediaId)

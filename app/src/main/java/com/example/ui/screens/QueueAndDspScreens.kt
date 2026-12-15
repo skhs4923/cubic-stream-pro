@@ -91,6 +91,7 @@ import com.example.playback.DspSettings
 import com.example.playback.EngineStorageSettings
 import com.example.playback.EqualizerPreset
 import com.example.playback.PlaybackUiState
+import com.example.playback.StreamerEngineMode
 import com.example.system.ReleaseCheckState
 import com.example.ui.StorageOverviewState
 import com.example.ui.components.BulkLikeProgress
@@ -1214,6 +1215,87 @@ fun AudioEngineDspScreen(
                 onCheckedChange = { onUpdateStorageSettings(storageSettings.copy(autoplayEnabled = it)) },
                 testTag = "autoplay_switch",
             )
+
+            // Streamer Engine Selector + Live Tuned Status
+            val currentStreamLabel = remember(playbackState.currentTrack, storageSettings.streamerMode) {
+                val track = playbackState.currentTrack
+                when {
+                    track?.resolvedClientName?.isNotBlank() == true -> track.resolvedClientName
+                    track?.uri?.startsWith("ytiframe://") == true -> "YOUTUBE_IFRAME"
+                    track?.uri?.startsWith("http") == true -> "DIRECT_HTTP"
+                    track?.isLocal == true -> "LOCAL_FILE"
+                    else -> storageSettings.streamerMode.label
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                    .padding(12.dp)
+                    .testTag("streamer_engine_selector"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Streamer Engine",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = storageSettings.streamerMode.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Surface(
+                        color = com.example.ui.theme.SpotifyGreen.copy(alpha = 0.16f),
+                        shape = CircleShape,
+                    ) {
+                        Text(
+                            text = "Tuned: $currentStreamLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = com.example.ui.theme.SpotifyGreen,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StreamerEngineMode.entries.forEach { mode ->
+                        val selected = storageSettings.streamerMode == mode
+                        Surface(
+                            color = if (selected) com.example.ui.theme.SpotifyGreen else MaterialTheme.colorScheme.surface,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    onUpdateStorageSettings(storageSettings.copy(streamerMode = mode))
+                                }
+                                .testTag("streamer_chip_${mode.id.lowercase()}"),
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (selected) Color.Black else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+            }
 
             SettingsSwitchRow(
                 title = "Auto-Resume on Reconnect",

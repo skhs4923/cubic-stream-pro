@@ -103,6 +103,10 @@ class InnertubeRepository(
         client.dataSaverMode = enabled
     }
 
+    fun setStreamerMode(modeId: String) {
+        client.preferredStreamerMode = modeId
+    }
+
     suspend fun getHomeFeed(forceRefreshQuickPicks: Boolean = false): InnertubeHomeFeed {
         val existing = cachedHomeFeed
         if (existing != null && !forceRefreshQuickPicks) {
@@ -218,6 +222,7 @@ class InnertubeRepository(
         source: TrackSource = TrackSource.SEARCH,
         forceRefresh: Boolean = false,
         excludeClients: Set<InnertubeClientType> = emptySet(),
+        timeoutMs: Long? = 8_000L,
     ): Result<AudioTrack> {
         val now = System.currentTimeMillis()
         if (!forceRefresh && excludeClients.isEmpty()) {
@@ -243,6 +248,7 @@ class InnertubeRepository(
                 fallbackQuery = queryHint,
                 directStreamUrl = track.directStreamUrl,
                 excludeClients = excludeClients,
+                timeoutMs = timeoutMs,
             )
         ) {
             is StreamResolutionResult.Success -> {

@@ -46,6 +46,9 @@ class InnertubeHttpClient(
     @Volatile
     var dataSaverMode: Boolean = false
 
+    @Volatile
+    var preferredStreamerMode: String = "AUTO"
+
     val audiusClient = AudiusApiClient(httpClient)
     val poTokenEngine = PoTokenAndSignatureEngine(httpClient, config)
     private val newPipeFallback = NewPipeStreamFallback(httpClient)
@@ -409,6 +412,7 @@ class InnertubeHttpClient(
         fallbackQuery: String? = null,
         directStreamUrl: String? = null,
         excludeClients: Set<InnertubeClientType> = emptySet(),
+        timeoutMs: Long? = 8_000L,
     ): StreamResolutionResult = withContext(Dispatchers.IO) {
         val tried = mutableListOf<String>()
         var lastErrorMsg: String? = null
@@ -439,13 +443,30 @@ class InnertubeHttpClient(
         // automatically skipping any client that hit HTTP 403 (such as IOS).
         val cleanYtId = PoTokenAndSignatureEngine.normalizeMediaId(videoId)
         if (AudiusApiClient.isLikelyYouTubeVideoId(cleanYtId)) {
-            val fastDirect = withTimeoutOrNull(8_000L) {
+            if (preferredStreamerMode == "YOUTUBE_IFRAME" && timeoutMs != null) {
+                lastWorkingClientRef.set(InnertubeClientType.YOUTUBE_IFRAME)
+                return@withContext StreamResolutionResult.YouTubeIFrameFallback(
+                    videoId = cleanYtId,
+                    reason = "Tuned to YouTube IFrame (Fast Web Mode)",
+                )
+            }
+
+            val mappedPreferredClient = when (preferredStreamerMode) {
+                "ANDROID_VR" -> InnertubeClientType.ANDROID_VR
+                "TVHTML5" -> InnertubeClientType.TVHTML5_SIMPLY_EMBEDDED_PLAYER
+                "NEWPIPE" -> InnertubeClientType.NEWPIPE_EXTRACTOR
+                "IOS" -> InnertubeClientType.IOS
+                else -> preferredClient
+            }
+
+            val resolveDirect: suspend () -> StreamResolutionResult.Success? = {
                 val poBundle = runCatching { poTokenEngine.getOrFetchPoTokenBundle() }.getOrNull()
                 val clientOrder = buildDirectClientOrder(
-                    preferredClient = preferredClient,
+                    preferredClient = mappedPreferredClient,
                     excludeClients = excludeClients,
                 )
 
+                var found: StreamResolutionResult.Success? = null
                 for (clientType in clientOrder) {
                     tried += clientType.clientName
                     val direct = if (clientType == InnertubeClientType.NEWPIPE_EXTRACTOR) {
@@ -471,13 +492,20 @@ class InnertubeHttpClient(
                             direct.userAgent.take(40),
                             cleanYtId,
                         )
-                        return@withTimeoutOrNull StreamResolutionResult.Success(
+                        found = StreamResolutionResult.Success(
                             primary = direct,
                             resolvedVia = clientType.clientName,
                         )
+                        break
                     }
                 }
-                null
+                found
+            }
+
+            val fastDirect = if (timeoutMs != null) {
+                withTimeoutOrNull(timeoutMs) { resolveDirect() }
+            } else {
+                resolveDirect()
             }
             if (fastDirect != null) {
                 return@withContext fastDirect

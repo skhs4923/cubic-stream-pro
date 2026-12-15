@@ -333,6 +333,7 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             storagePrefs.settingsFlow.collect { savedStorage ->
                 app.innertubeRepository.setDataSaverEnabled(savedStorage.dataSaverEnabled)
+                app.innertubeRepository.setStreamerMode(savedStorage.streamerMode.id)
             }
         }
         viewModelScope.launch {
@@ -1236,6 +1237,7 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     fun updateStorageSettings(settings: EngineStorageSettings) {
         YouTubeIFrameFallbackBridge.setAutoplayEnabled(settings.autoplayEnabled)
         app.innertubeRepository.setDataSaverEnabled(settings.dataSaverEnabled)
+        app.innertubeRepository.setStreamerMode(settings.streamerMode.id)
         viewModelScope.launch {
             storagePrefs.updateSettings(settings)
             downloadAndCacheManager.updateMaxCacheSizeBytes(settings.maxPlaybackCacheBytes)
