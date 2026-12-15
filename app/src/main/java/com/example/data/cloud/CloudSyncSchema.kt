@@ -154,7 +154,7 @@ object CloudSyncSchema {
             "artworkUrl" to safeArtwork.take(500),
             "youtubeId" to ytId.take(64),
             "audiusId" to "",
-            "streamUrl" to safeStream.take(1000),
+            "streamUrl" to safeStream.take(600),
             "accentColor" to accentColor.take(32),
         )
     }
@@ -228,10 +228,10 @@ object CloudSyncSchema {
             "displayName" to displayName.take(120),
             "email" to email.take(200),
             "photoURL" to photoURL.take(500),
-            "followedArtists" to followedArtists.distinct().take(500),
-            "hiddenTrackIds" to hiddenTrackIds.distinct().take(1000),
-            "tasteExcludedTrackIds" to tasteExcludedTrackIds.distinct().take(1000),
-            "tasteExcludedPlaylistIds" to tasteExcludedPlaylistIds.distinct().take(500),
+            "followedArtists" to followedArtists.map { it.take(200) }.distinct().take(100),
+            "hiddenTrackIds" to hiddenTrackIds.map { it.take(200) }.distinct().take(200),
+            "tasteExcludedTrackIds" to tasteExcludedTrackIds.map { it.take(200) }.distinct().take(200),
+            "tasteExcludedPlaylistIds" to tasteExcludedPlaylistIds.map { it.take(200) }.distinct().take(100),
             "settings" to settingsMap,
             "updatedAt" to FieldValue.serverTimestamp(),
         )
@@ -266,8 +266,8 @@ object CloudSyncSchema {
             "coverGradient" to "linear-gradient(135deg, #1DB954 0%, #191414 100%)",
             "folderId" to safeFolderId,
             "excludeFromTaste" to excludeFromTaste,
-            "tracks" to tracks.take(500).map { buildCompactTrackMap(it) },
-            "hiddenTrackIds" to hiddenTrackIds.map { sanitizeDocId(it, "trk") }.distinct().take(500),
+            "tracks" to tracks.take(200).map { buildCompactTrackMap(it) },
+            "hiddenTrackIds" to hiddenTrackIds.map { sanitizeDocId(it, "trk") }.distinct().take(200),
             "updatedAt" to FieldValue.serverTimestamp(),
         )
         if (includeCreatedAt) {
@@ -310,19 +310,19 @@ object CloudSyncSchema {
         val safeStream = track.uri
             .takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
             .orEmpty()
-        val durationSec = (track.durationMs / 1000L).coerceAtLeast(0L)
+        val durationSec = (track.durationMs / 1000L).coerceIn(0L, 86400L)
         val payload: Map<String, Any> = mapOf(
             "trackId" to trackDocId,
             "ownerId" to uid,
-            "title" to track.title.take(200),
-            "artist" to track.artist.take(200),
+            "title" to track.title.trim().ifBlank { "Untitled Track" }.take(200),
+            "artist" to track.artist.trim().ifBlank { "Unknown Artist" }.take(200),
             "album" to track.album.take(200),
             "genre" to (track.folderName ?: "").take(80),
             "durationSec" to durationSec,
             "artworkUrl" to safeArtwork.take(500),
             "youtubeId" to ytId.take(64),
             "audiusId" to "",
-            "streamUrl" to safeStream.take(1000),
+            "streamUrl" to safeStream.take(600),
             "accentColor" to accentColor.take(32),
             "likedAt" to FieldValue.serverTimestamp(),
         )
@@ -344,14 +344,14 @@ object CloudSyncSchema {
         val safeStream = track.uri
             .takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
             .orEmpty()
-        val durationSec = (track.durationMs / 1000L).coerceAtLeast(0L)
-        val listenedSec = (listenedDurationMs / 1000.0).roundToLong().coerceAtLeast(1L)
+        val durationSec = (track.durationMs / 1000L).coerceIn(0L, 86400L)
+        val listenedSec = (listenedDurationMs / 1000.0).roundToLong().coerceIn(0L, 86400L)
         val payload: Map<String, Any> = mapOf(
             "entryId" to entryId,
             "ownerId" to uid,
             "trackId" to sanitizeDocId(track.mediaId, "trk"),
-            "title" to track.title.take(200),
-            "artist" to track.artist.take(200),
+            "title" to track.title.trim().ifBlank { "Untitled Track" }.take(200),
+            "artist" to track.artist.trim().ifBlank { "Unknown Artist" }.take(200),
             "album" to track.album.take(200),
             "genre" to (track.folderName ?: "").take(80),
             "durationSec" to durationSec,
@@ -359,7 +359,7 @@ object CloudSyncSchema {
             "artworkUrl" to safeArtwork.take(500),
             "youtubeId" to ytId.take(64),
             "audiusId" to "",
-            "streamUrl" to safeStream.take(1000),
+            "streamUrl" to safeStream.take(600),
             "accentColor" to accentColor.take(32),
             "monthKey" to formatMonthKey(playedAtMs),
             "playedAt" to FieldValue.serverTimestamp(),
@@ -372,7 +372,7 @@ object CloudSyncSchema {
         category: String,
         uid: String,
     ): Pair<String, Map<String, Any>> {
-        val cleanQuery = query.trim().take(200)
+        val cleanQuery = query.trim().take(160)
         val searchId = searchDocId(cleanQuery)
         val cleanCategory = category.trim().lowercase(Locale.ROOT).ifBlank { "all" }
         val payload: Map<String, Any> = mapOf(

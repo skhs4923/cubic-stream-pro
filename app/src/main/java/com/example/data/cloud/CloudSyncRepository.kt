@@ -16,6 +16,7 @@ import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
@@ -500,7 +501,12 @@ class CloudSyncRepository(
             try {
                 val docRef = h.firestore.collection("users").document(user.uid)
                     .collection("searchHistory").document(searchId)
-                // Always overwrite or create cleanly so searchedAt reflects latest query timestamp
+                // searchHistory has `allow update: if false`; delete first if it exists before creating
+                val exists = (searchId in knownRemoteSearchIds) ||
+                    runCatching { docRef.get().await().exists() }.getOrDefault(false)
+                if (exists) {
+                    runCatching { docRef.delete().await() }
+                }
                 docRef.set(payload).await()
                 knownRemoteSearchIds.add(searchId)
                 markSyncedNow()
@@ -539,7 +545,9 @@ class CloudSyncRepository(
             val path = "users/${user.uid}/searchHistory"
             try {
                 val docs = h.firestore.collection("users").document(user.uid)
-                    .collection("searchHistory").get().await().documents
+                    .collection("searchHistory")
+                    .whereEqualTo("ownerId", user.uid)
+                    .get().await().documents
                 docs.chunked(400).forEach { chunk ->
                     val batch = h.firestore.batch()
                     chunk.forEach { batch.delete(it.reference) }
@@ -586,7 +594,6 @@ class CloudSyncRepository(
         }
         val alreadyAttached = synchronized(listenerLock) { attachedUid == user.uid && activeListeners.isNotEmpty() }
         if (!alreadyAttached) {
-            attachRealtimeListeners(user)
             scope.launch {
                 performFullTwoWaySync(user)
             }
@@ -614,8 +621,9 @@ class CloudSyncRepository(
                 }
             }
 
-            // 2. Playlists
+            // 2. Playlists (allow list requires existing().ownerId == request.auth.uid)
             activeListeners += userDocRef.collection("playlists")
+                .whereEqualTo("ownerId", uid)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
                         handleListenerError("users/$uid/playlists", error)
@@ -628,6 +636,7 @@ class CloudSyncRepository(
 
             // 3. Folders
             activeListeners += userDocRef.collection("folders")
+                .whereEqualTo("ownerId", uid)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
                         handleListenerError("users/$uid/folders", error)
@@ -640,6 +649,7 @@ class CloudSyncRepository(
 
             // 4. Liked Songs
             activeListeners += userDocRef.collection("likedSongs")
+                .whereEqualTo("ownerId", uid)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
                         handleListenerError("users/$uid/likedSongs", error)
@@ -650,31 +660,35 @@ class CloudSyncRepository(
                     }
                 }
 
-            // 5. Listening History (latest 200)
+            // 5. Listening History (filter ownerId without composite index requirement)
             activeListeners += userDocRef.collection("history")
-                .orderBy("playedAt", Query.Direction.DESCENDING)
-                .limit(200)
+                .whereEqualTo("ownerId", uid)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
                         handleListenerError("users/$uid/history", error)
                         return@addSnapshotListener
                     }
                     if (snapshot != null) {
-                        scope.launch { applyRemoteHistory(snapshot.documents) }
+                        val sorted = snapshot.documents
+                            .sortedByDescending { it.getTimestamp("playedAt")?.toDate()?.time ?: 0L }
+                            .take(200)
+                        scope.launch { applyRemoteHistory(sorted) }
                     }
                 }
 
-            // 6. Search History (latest 50)
+            // 6. Search History (filter ownerId without composite index requirement)
             activeListeners += userDocRef.collection("searchHistory")
-                .orderBy("searchedAt", Query.Direction.DESCENDING)
-                .limit(50)
+                .whereEqualTo("ownerId", uid)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
                         handleListenerError("users/$uid/searchHistory", error)
                         return@addSnapshotListener
                     }
                     if (snapshot != null) {
-                        scope.launch { applyRemoteSearchHistory(snapshot.documents) }
+                        val sorted = snapshot.documents
+                            .sortedByDescending { it.getTimestamp("searchedAt")?.toDate()?.time ?: 0L }
+                            .take(50)
+                        scope.launch { applyRemoteSearchHistory(sorted) }
                     }
                 }
         }
@@ -703,7 +717,7 @@ class CloudSyncRepository(
         _state.update {
             it.copy(
                 status = CloudSyncStatus.ERROR,
-                errorMessage = error.localizedMessage ?: "Firestore listener error on $path",
+                errorMessage = "[$path] ${error.localizedMessage ?: "Firestore listener error"}",
             )
         }
     }
@@ -722,32 +736,48 @@ class CloudSyncRepository(
         try {
             val userDocRef = h.firestore.collection("users").document(uid)
 
-            // 1. Pull remote state first so Web items are discovered before pushing local-only items
+            // 1. Ensure parent users/{uid} exists FIRST (subcollection rules require hasParentUser(uid))
             val remoteProfile = userDocRef.get().await()
             if (remoteProfile.exists()) {
                 knownUserProfileExists.set(true)
                 applyRemoteUserProfile(remoteProfile)
+            } else {
+                pushUserProfileInternal(h, user)
             }
 
-            val remoteFolders = userDocRef.collection("folders").get().await().documents
+            // Attach realtime listeners only after parent users/{uid} exists
+            val listenersReady = synchronized(listenerLock) { attachedUid == uid && activeListeners.isNotEmpty() }
+            if (!listenersReady) {
+                attachRealtimeListeners(user)
+            }
+
+            val remoteFolders = userDocRef.collection("folders")
+                .whereEqualTo("ownerId", uid)
+                .get().await().documents
             applyRemoteFolders(remoteFolders)
 
-            val remotePlaylists = userDocRef.collection("playlists").get().await().documents
+            val remotePlaylists = userDocRef.collection("playlists")
+                .whereEqualTo("ownerId", uid)
+                .get().await().documents
             applyRemotePlaylists(remotePlaylists)
 
-            val remoteLiked = userDocRef.collection("likedSongs").get().await().documents
+            val remoteLiked = userDocRef.collection("likedSongs")
+                .whereEqualTo("ownerId", uid)
+                .get().await().documents
             applyRemoteLikedSongs(remoteLiked)
 
             val remoteHistory = userDocRef.collection("history")
-                .orderBy("playedAt", Query.Direction.DESCENDING)
-                .limit(200)
+                .whereEqualTo("ownerId", uid)
                 .get().await().documents
+                .sortedByDescending { it.getTimestamp("playedAt")?.toDate()?.time ?: 0L }
+                .take(200)
             applyRemoteHistory(remoteHistory)
 
             val remoteSearches = userDocRef.collection("searchHistory")
-                .orderBy("searchedAt", Query.Direction.DESCENDING)
-                .limit(50)
+                .whereEqualTo("ownerId", uid)
                 .get().await().documents
+                .sortedByDescending { it.getTimestamp("searchedAt")?.toDate()?.time ?: 0L }
+                .take(50)
             applyRemoteSearchHistory(remoteSearches)
 
             // 2. Push local-only items up to Firestore
@@ -858,7 +888,35 @@ class CloudSyncRepository(
                 userDocRef.set(payload).await()
                 knownUserProfileExists.set(true)
             } else {
-                userDocRef.set(payload, SetOptions.merge()).await()
+                // firestore.rules allow update only for exact affectedKeys() groups
+                userDocRef.update(
+                    mapOf(
+                        "displayName" to payload["displayName"],
+                        "email" to payload["email"],
+                        "photoURL" to payload["photoURL"],
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+                userDocRef.update(
+                    mapOf(
+                        "followedArtists" to payload["followedArtists"],
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+                userDocRef.update(
+                    mapOf(
+                        "hiddenTrackIds" to payload["hiddenTrackIds"],
+                        "tasteExcludedTrackIds" to payload["tasteExcludedTrackIds"],
+                        "tasteExcludedPlaylistIds" to payload["tasteExcludedPlaylistIds"],
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+                userDocRef.update(
+                    mapOf(
+                        "settings" to payload["settings"],
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
             }
             markSyncedNow()
         } catch (e: CancellationException) {
@@ -910,7 +968,35 @@ class CloudSyncRepository(
             if (includeCreatedAt) {
                 docRef.set(payload).await()
             } else {
-                docRef.set(payload, SetOptions.merge()).await()
+                // firestore.rules allow update only for exact affectedKeys() groups
+                docRef.update(
+                    mapOf(
+                        "name" to payload["name"],
+                        "description" to payload["description"],
+                        "coverUrl" to payload["coverUrl"],
+                        "coverGradient" to payload["coverGradient"],
+                        "folderId" to payload["folderId"],
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+                docRef.update(
+                    mapOf(
+                        "tracks" to payload["tracks"],
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+                docRef.update(
+                    mapOf(
+                        "hiddenTrackIds" to payload["hiddenTrackIds"],
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+                docRef.update(
+                    mapOf(
+                        "excludeFromTaste" to payload["excludeFromTaste"],
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
             }
             knownRemotePlaylistIds.add(cloudId)
             markSyncedNow()
@@ -946,7 +1032,12 @@ class CloudSyncRepository(
             if (includeCreatedAt) {
                 docRef.set(payload).await()
             } else {
-                docRef.set(payload, SetOptions.merge()).await()
+                docRef.update(
+                    mapOf(
+                        "name" to payload["name"],
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
             }
             knownRemoteFolderIds.add(safeId)
             markSyncedNow()
