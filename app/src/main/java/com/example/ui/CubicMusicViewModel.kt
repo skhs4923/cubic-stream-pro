@@ -1253,9 +1253,7 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                     val q = activeState.queue.ifEmpty { listOf(activeTrack) }
                     val idx = activeState.currentIndex.coerceIn(0, q.lastIndex)
                     YouTubeIFrameFallbackBridge.stop()
-                    PlaybackServiceBridge.dispatch(app) { engine ->
-                        engine.playQueue(q, idx)
-                    }
+                    playTrackFromList(q, idx)
                 }
             }
             cloudSync.pushUserProfileAndSettings()
