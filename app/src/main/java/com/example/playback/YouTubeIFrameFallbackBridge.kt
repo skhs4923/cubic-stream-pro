@@ -105,6 +105,21 @@ object YouTubeIFrameFallbackBridge {
     @Volatile
     private var recoveryJob: Job? = null
 
+    @Volatile
+    private var bufferingWatchdogJob: Job? = null
+
+    private fun startBufferingWatchdog(expectedMediaId: String) {
+        bufferingWatchdogJob?.cancel()
+        bufferingWatchdogJob = scope.launch {
+            kotlinx.coroutines.delay(6_500L)
+            val current = _state.value
+            if (current.isActive && current.isBuffering && !current.isPlaying && current.track?.mediaId == expectedMediaId) {
+                Timber.w("Buffering watchdog triggered after 6.5s for %s (%s)", expectedMediaId, current.videoId)
+                onJsError(5)
+            }
+        }
+    }
+
     private val triedEmbedIdsForCurrentTrack: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /**
@@ -227,6 +242,7 @@ object YouTubeIFrameFallbackBridge {
             errorMessage = null,
         )
         pendingAutoPlay = true
+        startBufferingWatchdog(target.mediaId)
         onTrackStartedCallback?.invoke(target)
         keepAliveInBackground()
 
@@ -409,6 +425,7 @@ object YouTubeIFrameFallbackBridge {
 
     fun pause() {
         pendingAutoPlay = false
+        bufferingWatchdogJob?.cancel()
         _state.update { if (it.isActive) it.copy(isPlaying = false, isBuffering = false) else it }
         evalJs("if (window.cubicPause) window.cubicPause();")
     }
@@ -636,6 +653,7 @@ object YouTubeIFrameFallbackBridge {
         }
         if (ytState == 1) {
             pendingAutoPlay = false
+            bufferingWatchdogJob?.cancel()
         } else if ((ytState == 5 || ytState == -1) && pendingAutoPlay && _state.value.isActive) {
             keepAliveInBackground()
             evalJs("if (window.cubicPlay) window.cubicPlay();")
@@ -724,6 +742,7 @@ object YouTubeIFrameFallbackBridge {
                 errorMessage = null,
             )
         }
+        _state.value.track?.mediaId?.let(::startBufferingWatchdog)
         loadDirectWatchUrl(safeId)
     }
 
