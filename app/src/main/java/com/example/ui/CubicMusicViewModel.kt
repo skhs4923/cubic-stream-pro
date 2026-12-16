@@ -968,9 +968,40 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                     durationMs = target.durationMs,
                     thumbnailUrl = target.artworkUri,
                 )
-                val resolved = app.innertubeRepository.resolvePlayableAudioTrack(stub, target.source)
+                val activeStreamer = storageSettings.value.streamerMode
+                val resolved = app.innertubeRepository.resolvePlayableAudioTrack(
+                    track = stub,
+                    source = target.source,
+                    timeoutMs = if (activeStreamer == com.example.playback.StreamerEngineMode.YOUTUBE_IFRAME) 8_000L else 15_000L,
+                )
                 resolved.fold(
-                    onSuccess = { playable ->
+                    onSuccess = { initialPlayable ->
+                        var playable = initialPlayable
+                        if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(playable.uri) &&
+                            activeStreamer != com.example.playback.StreamerEngineMode.YOUTUBE_IFRAME
+                        ) {
+                            // Mirror CubicDownloadAndCacheManager: try alternate Topic/audio releases for direct ExoPlayer stream
+                            val q = "${target.title} ${target.artist}".trim()
+                            val alternates = runCatching {
+                                app.innertubeRepository.search(
+                                    query = q,
+                                    filter = com.cubicmusic.innertube.SearchFilter.SONGS,
+                                ).tracks.filter { it.mediaId != target.mediaId }.take(2)
+                            }.getOrDefault(emptyList())
+                            for (alt in alternates) {
+                                val altRes = app.innertubeRepository.resolvePlayableAudioTrack(
+                                    track = alt,
+                                    source = target.source,
+                                    forceRefresh = true,
+                                    timeoutMs = 10_000L,
+                                ).getOrNull()
+                                if (altRes != null && (altRes.uri.startsWith("http://") || altRes.uri.startsWith("https://"))) {
+                                    playable = altRes.copy(mediaId = target.mediaId, title = target.title, artist = target.artist)
+                                    break
+                                }
+                            }
+                        }
+
                         val updatedList = tracks.mapIndexed { idx, t -> if (idx == safeIndex) playable else t }
                         if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(playable.uri)) {
                             val videoId = YouTubeIFrameFallbackBridge.extractVideoId(playable.uri)
