@@ -1252,7 +1252,6 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                     app.innertubeRepository.evictCachedStream(activeTrack.mediaId, activeTrack.uri)
                     val q = activeState.queue.ifEmpty { listOf(activeTrack) }
                     val idx = activeState.currentIndex.coerceIn(0, q.lastIndex)
-                    YouTubeIFrameFallbackBridge.stop()
                     playTrackFromList(q, idx)
                 }
             }
