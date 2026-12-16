@@ -648,16 +648,17 @@ class InnertubeHttpClient(
     ): PlayerRequestSpec {
         val (endpoint, ua, clientJson, clientNameHeader, thirdPartyJson) = when (clientType) {
             InnertubeClientType.ANDROID_VR -> Quint(
-                "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+                "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
                 ANDROID_VR_USER_AGENT,
                 JSONObject().apply {
                     put("clientName", "ANDROID_VR")
-                    put("clientVersion", "1.60.19")
+                    put("clientVersion", "1.65.10")
                     put("deviceMake", "Oculus")
                     put("deviceModel", "Quest 3")
                     put("osName", "Android")
                     put("osVersion", "12L")
                     put("androidSdkVersion", 32)
+                    put("userAgent", ANDROID_VR_USER_AGENT)
                     put("hl", "en")
                     put("gl", "US")
                     if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
@@ -685,11 +686,12 @@ class InnertubeHttpClient(
                 IOS_USER_AGENT,
                 JSONObject().apply {
                     put("clientName", "IOS")
-                    put("clientVersion", "20.10.4")
+                    put("clientVersion", "21.26.4")
                     put("deviceMake", "Apple")
                     put("deviceModel", "iPhone16,2")
                     put("osName", "iPhone")
                     put("osVersion", "18.3.2.22D82")
+                    put("userAgent", IOS_USER_AGENT)
                     put("hl", "en")
                     put("gl", "US")
                     if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
@@ -940,11 +942,11 @@ class InnertubeHttpClient(
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         const val ANDROID_VR_USER_AGENT =
-            "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
         const val TVHTML5_USER_AGENT =
-            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)"
         const val IOS_USER_AGENT =
-            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         const val ANDROID_MUSIC_USER_AGENT =
             "com.google.android.apps.youtube.music/8.05.51 (Linux; U; Android 14) gzip"
         private const val WEB_USER_AGENT =

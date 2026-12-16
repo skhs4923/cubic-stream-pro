@@ -25,7 +25,7 @@ enum class InnertubeClientType(
     ),
     ANDROID_VR(
         clientName = "ANDROID_VR",
-        clientVersion = "1.60.19",
+        clientVersion = "1.65.10",
         supportsPoToken = false,
         supportsAudioOnlyStreams = true,
     ),
@@ -37,7 +37,7 @@ enum class InnertubeClientType(
     ),
     IOS(
         clientName = "IOS",
-        clientVersion = "20.10.4",
+        clientVersion = "21.26.4",
         supportsPoToken = false,
         supportsAudioOnlyStreams = true,
     ),
