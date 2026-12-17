@@ -63,6 +63,7 @@ class InnertubeRepository(
                 Timber.i("Restored persisted last-working stream client: %s", saved.clientName)
             }
         }
+        sessionScope.launch { client.warmPoTokenBundle() }
         sessionScope.launch {
             restorePersistedSession()
         }
@@ -223,6 +224,7 @@ class InnertubeRepository(
         forceRefresh: Boolean = false,
         excludeClients: Set<InnertubeClientType> = emptySet(),
         timeoutMs: Long? = 8_000L,
+        validateReachability: Boolean = false,
     ): Result<AudioTrack> {
         val now = System.currentTimeMillis()
         if (!forceRefresh && excludeClients.isEmpty()) {
@@ -249,6 +251,7 @@ class InnertubeRepository(
                 directStreamUrl = track.directStreamUrl,
                 excludeClients = excludeClients,
                 timeoutMs = timeoutMs,
+                validateReachability = validateReachability,
             )
         ) {
             is StreamResolutionResult.Success -> {
@@ -256,7 +259,11 @@ class InnertubeRepository(
                 streamUrlCache[track.mediaId] = candidate
                 streamUserAgentByUrl[candidate.streamUrl] = candidate.userAgent
                 val playable = track.toAudioTrack(candidate, source)
-                db.songDao().upsertPreservingUserState(listOf(SongEntity.fromAudioTrack(playable)))
+                sessionScope.launch {
+                    runCatching {
+                        db.songDao().upsertPreservingUserState(listOf(SongEntity.fromAudioTrack(playable)))
+                    }
+                }
                 Result.success(playable)
             }
             is StreamResolutionResult.YouTubeIFrameFallback -> {
@@ -272,7 +279,11 @@ class InnertubeRepository(
                     source = source,
                     resolvedClientName = InnertubeClientType.YOUTUBE_IFRAME.clientName,
                 )
-                db.songDao().upsertPreservingUserState(listOf(SongEntity.fromAudioTrack(iframeTrack)))
+                sessionScope.launch {
+                    runCatching {
+                        db.songDao().upsertPreservingUserState(listOf(SongEntity.fromAudioTrack(iframeTrack)))
+                    }
+                }
                 Result.success(iframeTrack)
             }
             is StreamResolutionResult.Unavailable -> {

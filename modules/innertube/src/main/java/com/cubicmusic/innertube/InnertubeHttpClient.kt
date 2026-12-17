@@ -135,6 +135,11 @@ class InnertubeHttpClient(
 
     fun currentSessionContext(): InnertubeSessionContext = activeSessionRef.get()
 
+    /** Pre-warms visitorData/poToken in the background so the first track play doesn't block on visitor_id. */
+    suspend fun warmPoTokenBundle() {
+        runCatching { poTokenEngine.getOrFetchPoTokenBundle() }
+    }
+
     suspend fun getSearchSuggestions(query: String): List<SearchSuggestion> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isEmpty()) return@withContext emptyList()
