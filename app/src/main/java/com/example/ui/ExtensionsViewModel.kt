@@ -633,29 +633,164 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
             .ifBlank { entity.optString("title").trim() }
             .ifBlank { "Spotify Playlist" }
         val trackList = entity.optJSONArray("trackList") ?: org.json.JSONArray()
-        val rows = buildList {
-            for (i in 0 until trackList.length()) {
-                val item = trackList.optJSONObject(i) ?: continue
-                val title = item.optString("title").trim()
-                val artist = item.optString("subtitle").trim()
-                if (title.isBlank()) continue
-                val durationMs = item.optLong("duration", 0L).takeIf { it > 0L }
-                add(
-                    CsvImportRow(
-                        playlistBrowseId = null,
-                        playlistName = playlistName,
-                        mediaId = null,
-                        title = title,
-                        artists = artist,
-                        album = playlistName,
-                        durationMs = durationMs,
-                        thumbnailUrl = null,
-                        detectedFormat = CsvFormatType.SPOTIFY_EXPORT,
-                    ),
+        val rows = mutableListOf<CsvImportRow>()
+        for (i in 0 until trackList.length()) {
+            val item = trackList.optJSONObject(i) ?: continue
+            val title = item.optString("title").trim()
+            val artist = item.optString("subtitle").trim()
+            if (title.isBlank()) continue
+            val durationMs = item.optLong("duration", 0L).takeIf { it > 0L }
+            rows += CsvImportRow(
+                playlistBrowseId = null,
+                playlistName = playlistName,
+                mediaId = null,
+                title = title,
+                artists = artist,
+                album = playlistName,
+                durationMs = durationMs,
+                thumbnailUrl = null,
+                detectedFormat = CsvFormatType.SPOTIFY_EXPORT,
+            )
+        }
+
+        // Spotify's /embed/playlist/ HTML caps trackList at 100 items.
+        // When a playlist has >= 100 items and an anonymous web token is present in __NEXT_DATA__,
+        // paginate the remaining tracks via Spotify's Pathfinder API.
+        val accessToken = root.optJSONObject("props")
+            ?.optJSONObject("pageProps")
+            ?.optJSONObject("state")
+            ?.optJSONObject("settings")
+            ?.optJSONObject("session")
+            ?.optString("accessToken")
+            ?.trim()
+            .orEmpty()
+
+        if (trackList.length() >= 100 && accessToken.isNotBlank()) {
+            runCatching {
+                fetchRemainingSpotifyTracksViaPathfinder(
+                    playlistId = playlistId,
+                    playlistName = playlistName,
+                    accessToken = accessToken,
+                    startOffset = trackList.length(),
+                    outRows = rows,
                 )
             }
         }
         return playlistName to rows
+    }
+
+    private fun fetchRemainingSpotifyTracksViaPathfinder(
+        playlistId: String,
+        playlistName: String,
+        accessToken: String,
+        startOffset: Int,
+        outRows: MutableList<CsvImportRow>,
+    ) {
+        val pageSize = 100
+        var offset = startOffset
+        var totalCount = Int.MAX_VALUE
+        val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+        while (offset < totalCount && offset < 5_000) {
+            val payload = org.json.JSONObject().apply {
+                put("operationName", "fetchPlaylistContents")
+                put(
+                    "variables",
+                    org.json.JSONObject().apply {
+                        put("uri", "spotify:playlist:$playlistId")
+                        put("offset", offset)
+                        put("limit", pageSize)
+                    },
+                )
+                put(
+                    "extensions",
+                    org.json.JSONObject().apply {
+                        put(
+                            "persistedQuery",
+                            org.json.JSONObject().apply {
+                                put("version", 1)
+                                put("sha256Hash", "7982b11e21535cd2594badc40030b745671b61a1fa66766e569d45e6364f3422")
+                            },
+                        )
+                    },
+                )
+            }
+
+            val conn = (java.net.URL("https://api-partner.spotify.com/pathfinder/v1/query").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", ua)
+                setRequestProperty("app-platform", "WebPlayer")
+            }
+            val body = try {
+                conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(payload.toString()) }
+                val code = conn.responseCode
+                if (code !in 200..299) break
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+
+            val content = org.json.JSONObject(body)
+                .optJSONObject("data")
+                ?.optJSONObject("playlistV2")
+                ?.optJSONObject("content")
+                ?: break
+
+            totalCount = content.optInt("totalCount", totalCount)
+            val items = content.optJSONArray("items") ?: break
+            if (items.length() == 0) break
+
+            for (i in 0 until items.length()) {
+                val trackData = items.optJSONObject(i)
+                    ?.optJSONObject("itemV2")
+                    ?.optJSONObject("data")
+                    ?: continue
+                val title = trackData.optString("name").trim()
+                if (title.isBlank()) continue
+
+                val artistArray = trackData.optJSONObject("artists")?.optJSONArray("items")
+                val artistNames = buildList {
+                    if (artistArray != null) {
+                        for (a in 0 until artistArray.length()) {
+                            val name = artistArray.optJSONObject(a)
+                                ?.optJSONObject("profile")
+                                ?.optString("name")
+                                ?.trim()
+                                .orEmpty()
+                            if (name.isNotBlank()) add(name)
+                        }
+                    }
+                }.joinToString(", ")
+
+                val albumName = trackData.optJSONObject("albumOfTrack")
+                    ?.optString("name")
+                    ?.trim()
+                    .orEmpty()
+                    .ifBlank { playlistName }
+
+                val durationMs = trackData.optJSONObject("trackDuration")
+                    ?.optLong("totalMilliseconds", 0L)
+                    ?.takeIf { it > 0L }
+
+                outRows += CsvImportRow(
+                    playlistBrowseId = null,
+                    playlistName = playlistName,
+                    mediaId = null,
+                    title = title,
+                    artists = artistNames,
+                    album = albumName,
+                    durationMs = durationMs,
+                    thumbnailUrl = null,
+                    detectedFormat = CsvFormatType.SPOTIFY_EXPORT,
+                )
+            }
+            offset += items.length()
+        }
     }
 
     private suspend fun persistImportedCsvPlaylist(progress: CsvImportProgress) {
