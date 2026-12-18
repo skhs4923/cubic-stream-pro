@@ -184,23 +184,36 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(isLoadingFeed = true) }
             val feed = innertubeRepo.getHomeFeed(forceRefreshQuickPicks = forceRefreshQuickPicks)
             val languages = _uiState.value.preferredLanguages
-            val mergedFeed = if (languages.isNotEmpty()) {
-                val langTracks = fetchLanguageRecommendedTracks(languages)
-                if (langTracks.isNotEmpty()) {
-                    val label = "Picked for you • ${languages.joinToString(", ")}"
-                    val langSection = com.cubicmusic.innertube.InnertubeHomeSection(
-                        title = label,
-                        tracks = langTracks,
-                    )
-                    val remainingSections = feed.sections.filterNot { it.title.startsWith("Picked for you •") }
-                    val mergedQuickPicks = (langTracks + feed.quickPicks).distinctBy { it.mediaId }
-                    feed.copy(
-                        quickPicks = mergedQuickPicks,
-                        sections = listOf(langSection) + remainingSections,
-                    )
-                } else {
-                    feed
+            val tasteTracks = fetchTasteRecommendedTracks(shuffleSeeds = forceRefreshQuickPicks)
+            val langTracks = if (languages.isNotEmpty()) {
+                fetchLanguageRecommendedTracks(languages)
+            } else {
+                emptyList()
+            }
+
+            val customSections = mutableListOf<com.cubicmusic.innertube.InnertubeHomeSection>()
+            if (tasteTracks.isNotEmpty()) {
+                customSections += com.cubicmusic.innertube.InnertubeHomeSection(
+                    title = "Based on your taste",
+                    tracks = tasteTracks,
+                )
+            }
+            if (langTracks.isNotEmpty()) {
+                customSections += com.cubicmusic.innertube.InnertubeHomeSection(
+                    title = "Picked for you • ${languages.joinToString(", ")}",
+                    tracks = langTracks,
+                )
+            }
+
+            val mergedFeed = if (customSections.isNotEmpty()) {
+                val remainingSections = feed.sections.filterNot {
+                    it.title == "Based on your taste" || it.title.startsWith("Picked for you •")
                 }
+                val combinedPicks = (tasteTracks + langTracks + feed.quickPicks).distinctBy { it.mediaId }
+                feed.copy(
+                    quickPicks = combinedPicks,
+                    sections = customSections + remainingSections,
+                )
             } else {
                 feed
             }
@@ -213,6 +226,72 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             }
             prefetchTopTracks(mergedFeed.quickPicks, TrackSource.QUICK_PICKS)
         }
+    }
+
+    private suspend fun fetchTasteRecommendedTracks(shuffleSeeds: Boolean): List<InnertubeTrack> {
+        val excluded = runCatching {
+            app.trackPreferencesRepository.excludedTasteProfileIdsFlow.first()
+        }.getOrDefault(emptySet())
+        val mostPlayed = runCatching {
+            app.database.songDao().observeMostPlayedSongs(limit = 15).first()
+        }.getOrDefault(emptyList())
+        val favorites = runCatching {
+            app.database.songDao().observeFavoriteSongs().first()
+        }.getOrDefault(emptyList())
+        val recent = runCatching {
+            app.database.historyAndStatsDao().observeRecentHistory(limit = 25).first()
+        }.getOrDefault(emptyList())
+
+        val candidateSeedIds = buildList {
+            mostPlayed.forEach { add(it.mediaId) }
+            favorites.forEach { add(it.mediaId) }
+            recent.forEach { add(it.mediaId) }
+        }.distinct()
+            .filterNot { id ->
+                id in excluded || id.startsWith("local_") || id.startsWith("saf_") || id.startsWith("audius_")
+            }
+
+        val candidateArtists = buildList {
+            mostPlayed.filterNot { it.mediaId in excluded }.forEach { add(it.artist) }
+            favorites.filterNot { it.mediaId in excluded }.forEach { add(it.artist) }
+            recent.filterNot { it.mediaId in excluded }.forEach { add(it.artistName) }
+        }.map { it.substringBefore(',').substringBefore('&').trim() }
+            .filter { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
+            .distinct()
+
+        if (candidateSeedIds.isEmpty() && candidateArtists.isEmpty()) return emptyList()
+
+        val chosenSeeds = (if (shuffleSeeds) candidateSeedIds.shuffled() else candidateSeedIds).take(2)
+        val chosenArtists = (if (shuffleSeeds) candidateArtists.shuffled() else candidateArtists).take(2)
+
+        val lists = coroutineScope {
+            val relatedDeferred = chosenSeeds.map { seedId ->
+                kotlinx.coroutines.async {
+                    runCatching { innertubeRepo.getRelatedTracks(seedId).take(10) }
+                        .getOrDefault(emptyList())
+                }
+            }
+            val artistDeferred = chosenArtists.map { artist ->
+                kotlinx.coroutines.async {
+                    runCatching { innertubeRepo.search("$artist songs", SearchFilter.SONGS).tracks.take(8) }
+                        .getOrDefault(emptyList())
+                }
+            }
+            (relatedDeferred + artistDeferred).map { it.await() }
+        }
+
+        val merged = mutableListOf<InnertubeTrack>()
+        val seen = HashSet<String>(excluded)
+        val maxLen = lists.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until maxLen) {
+            for (list in lists) {
+                val t = list.getOrNull(i) ?: continue
+                if (seen.add(t.mediaId)) {
+                    merged += t
+                }
+            }
+        }
+        return (if (shuffleSeeds) merged.shuffled() else merged).take(18)
     }
 
     private suspend fun fetchLanguageRecommendedTracks(languages: List<String>): List<InnertubeTrack> {

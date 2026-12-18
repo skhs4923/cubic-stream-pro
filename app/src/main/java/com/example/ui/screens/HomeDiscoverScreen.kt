@@ -42,11 +42,13 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,7 +128,7 @@ private fun timeOfDayGreeting(): String {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HomeDiscoverScreen(
     uiState: DiscoverUiState,
@@ -444,8 +446,13 @@ fun HomeDiscoverScreen(
     val jumpBackSnapFling = rememberSnapFlingBehavior(lazyListState = jumpBackRowState)
     val greeting = remember { timeOfDayGreeting() }
 
+    PullToRefreshBox(
+        isRefreshing = uiState.isLoadingFeed,
+        onRefresh = onRefreshFeed,
+        modifier = modifier.fillMaxSize(),
+    ) {
     LazyColumn(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .background(SpotifyTopCanvasBrush)
             .testTag("home_discover_screen"),
@@ -1055,6 +1062,7 @@ fun HomeDiscoverScreen(
                 }
             }
         }
+    }
     }
 }
 
