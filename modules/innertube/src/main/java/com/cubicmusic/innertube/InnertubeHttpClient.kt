@@ -62,6 +62,8 @@ class InnertubeHttpClient(
     private val skipped403Clients: MutableSet<InnertubeClientType> = java.util.Collections.newSetFromMap(
         java.util.concurrent.ConcurrentHashMap(),
     )
+    private val loginRequiredCooldownUntilMs =
+        java.util.concurrent.ConcurrentHashMap<InnertubeClientType, Long>()
     private val failedStreamUrls: MutableSet<String> = java.util.Collections.newSetFromMap(
         java.util.concurrent.ConcurrentHashMap(),
     )
@@ -74,6 +76,7 @@ class InnertubeHttpClient(
         if (clientType != null && clientType in InnertubeClientType.DIRECT_STREAM_FALLBACK_ORDER) {
             preferredDirectClientRef.set(clientType)
             skipped403Clients.remove(clientType)
+            loginRequiredCooldownUntilMs.remove(clientType)
             lastWorkingClientRef.set(clientType)
         }
     }
@@ -126,7 +129,11 @@ class InnertubeHttpClient(
                 if (c !in this) add(c)
             }
         }
-        val filtered = ordered.filterNot { it in excludeClients || it in skipped403Clients }
+        val now = System.currentTimeMillis()
+        val coolingDown = loginRequiredCooldownUntilMs
+            .filterValues { it > now }
+            .keys
+        val filtered = ordered.filterNot { it in excludeClients || it in skipped403Clients || it in coolingDown }
         // If everything except a skipped client was excluded, still never retry explicitly excluded clients
         return filtered.ifEmpty {
             ordered.filterNot { it in excludeClients || (it == InnertubeClientType.IOS && it in skipped403Clients) }
@@ -803,6 +810,13 @@ class InnertubeHttpClient(
                         playability?.optString("reason"),
                         videoId,
                     )
+                    if (status == "LOGIN_REQUIRED") {
+                        loginRequiredCooldownUntilMs[clientType] =
+                            System.currentTimeMillis() + LOGIN_REQUIRED_COOLDOWN_MS
+                        if (preferredDirectClientRef.get() == clientType) {
+                            preferredDirectClientRef.set(null)
+                        }
+                    }
                     return null
                 }
 
@@ -973,6 +987,7 @@ class InnertubeHttpClient(
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
         private val EXPIRE_PARAM_REGEX = Regex("[?&]expire=(\\d+)")
+        private const val LOGIN_REQUIRED_COOLDOWN_MS = 10L * 60L * 1000L
         private val VARIANT_PATTERNS: List<Pair<Regex, Regex>> = listOf(
             Regex("\\bremix\\b") to Regex("\\bremix\\b"),
             Regex("\\bcover\\b") to Regex("\\bcover\\b"),

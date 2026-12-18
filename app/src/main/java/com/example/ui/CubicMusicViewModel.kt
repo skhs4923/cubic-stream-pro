@@ -40,6 +40,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -145,6 +148,8 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     private var ytSleepTimerTargetEndMs: Long = 0L
 
     private var playListJob: Job? = null
+    private var playlistPreloadJob: Job? = null
+    private var lastPreloadedPlaylistId: Long? = null
 
     val playbackState: StateFlow<PlaybackUiState> = combine(
         PlaybackServiceBridge.playbackState,
@@ -443,7 +448,56 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun observePlaylistSongs(playlistId: Long): Flow<List<SongEntity>> =
-        repository.observeSongsInPlaylist(playlistId)
+        repository.observeSongsInPlaylist(playlistId).onEach { songs ->
+            if (songs.isNotEmpty() && lastPreloadedPlaylistId != playlistId) {
+                lastPreloadedPlaylistId = playlistId
+                preloadPlaylistSongs(songs)
+            }
+        }
+
+    private fun preloadPlaylistSongs(songs: List<SongEntity>, limit: Int = 5) {
+        val onlineSongs = songs.filterNot { song ->
+            song.uri.startsWith("content://") ||
+                song.uri.startsWith("file://") ||
+                song.uri.startsWith("/")
+        }.take(limit)
+        if (onlineSongs.isEmpty()) return
+        playlistPreloadJob?.cancel()
+        playlistPreloadJob = viewModelScope.launch(Dispatchers.IO) {
+            val storage = storageSettings.value
+            if (storage.offlineModeEnabled || storage.dataSaverEnabled) return@launch
+            val gate = Semaphore(2)
+            coroutineScope {
+                for (song in onlineSongs) {
+                    launch {
+                        gate.withPermit {
+                            if (downloadAndCacheManager.resolveVerifiedDownloadUri(song.mediaId) != null) {
+                                return@withPermit
+                            }
+                            val stub = com.cubicmusic.innertube.InnertubeTrack(
+                                mediaId = song.mediaId,
+                                title = song.title,
+                                artists = listOf(song.artist),
+                                album = song.album,
+                                durationMs = song.durationMs,
+                                thumbnailUrl = song.artworkUri,
+                            )
+                            val playable = runCatching {
+                                app.innertubeRepository.resolvePlayableAudioTrack(
+                                    track = stub,
+                                    source = TrackSource.PLAYLIST,
+                                    timeoutMs = 5_000L,
+                                ).getOrNull()
+                            }.getOrNull() ?: return@withPermit
+                            runCatching {
+                                downloadAndCacheManager.preloadTrackPrefix(playable)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fun renamePlaylist(playlistId: Long, newName: String) {
         val trimmed = newName.trim()

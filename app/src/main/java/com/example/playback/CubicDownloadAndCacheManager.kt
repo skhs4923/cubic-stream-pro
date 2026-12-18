@@ -17,6 +17,7 @@ import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import com.cubicmusic.innertube.InnertubeClientType
@@ -103,6 +104,7 @@ class CubicDownloadAndCacheManager(
     private val downloadSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val pendingTracks = ConcurrentHashMap<String, InnertubeTrack>()
+    private val preloadingMediaIds = ConcurrentHashMap.newKeySet<String>()
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .dns(com.cubicmusic.innertube.Ipv4FirstDns())
@@ -203,6 +205,83 @@ class CubicDownloadAndCacheManager(
                 .setFragmentSize(CHUNK_SIZE_BYTES)
             builder.setUpstreamDataSourceFactory(defaultUpstream)
                 .setCacheWriteDataSinkFactory(cacheSinkFactory)
+        }
+    }
+
+    /**
+     * Preloads the opening [maxBytes] (default 256 KB) of a resolved HTTP audio stream into
+     * [SimpleCache] under key [AudioTrack.mediaId] so tapping the track starts playback from flash
+     * storage with near-zero latency.
+     */
+    suspend fun preloadTrackPrefix(
+        track: AudioTrack,
+        maxBytes: Long = PRELOAD_PREFIX_BYTES,
+    ) = withContext(Dispatchers.IO) {
+        val url = track.uri
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return@withContext
+        val mediaId = track.mediaId.trim()
+        if (mediaId.isEmpty() || !preloadingMediaIds.add(mediaId)) return@withContext
+        try {
+            if (resolveVerifiedDownloadUri(mediaId) != null) return@withContext
+            val cache = getOrCreatePlaybackCache()
+            if (cache.isCached(mediaId, 0L, MIN_PRELOAD_HIT_BYTES)) return@withContext
+
+            val effectiveUa = innertubeRepository.lookupUserAgentForUrl(url)
+                ?.takeIf { it.isNotBlank() }
+                ?: InnertubeClientType.DEFAULT_STREAM_USER_AGENT
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", effectiveUa)
+                .header("Range", "bytes=0-${(maxBytes - 1L).coerceAtLeast(0L)}")
+                .get()
+                .build()
+
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (resp.code != 200 && resp.code != 206) return@withContext
+                val body = resp.body ?: return@withContext
+                val contentRange = resp.header("Content-Range")
+                val totalLen = contentRange?.substringAfterLast('/')?.toLongOrNull()
+                    ?: if (resp.code == 200) body.contentLength().takeIf { it > 0L } else null
+
+                val bytes = body.byteStream().use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var remaining = maxBytes.toInt()
+                    while (remaining > 0) {
+                        val read = input.read(buf, 0, minOf(buf.size, remaining))
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        remaining -= read
+                    }
+                    out.toByteArray()
+                }
+                if (bytes.isEmpty()) return@withContext
+
+                val sink = androidx.media3.datasource.cache.CacheDataSink(cache, CHUNK_SIZE_BYTES)
+                val spec = DataSpec.Builder()
+                    .setUri(Uri.parse(url))
+                    .setKey(mediaId)
+                    .setPosition(0L)
+                    .setLength(bytes.size.toLong())
+                    .build()
+                runCatching {
+                    sink.open(spec)
+                    try {
+                        sink.write(bytes, 0, bytes.size)
+                    } finally {
+                        sink.close()
+                    }
+                    if (totalLen != null && totalLen > 0L) {
+                        val mutations = ContentMetadataMutations()
+                        ContentMetadataMutations.setContentLength(mutations, totalLen)
+                        cache.applyContentMetadataMutations(mediaId, mutations)
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Timber.d(t, "Prefix preload skipped for %s", mediaId)
+        } finally {
+            preloadingMediaIds.remove(mediaId)
         }
     }
 
@@ -1594,6 +1673,8 @@ class CubicDownloadAndCacheManager(
         private const val MAX_CONCURRENT_DOWNLOADS = 3
         private const val MAX_DOWNLOAD_ATTEMPTS = 4
         private const val CHUNK_SIZE_BYTES = 512L * 1024L
+        private const val PRELOAD_PREFIX_BYTES = 256L * 1024L
+        private const val MIN_PRELOAD_HIT_BYTES = 64L * 1024L
         private const val MAX_PARALLEL_CHUNKS_PER_TRACK = 4
         private const val CHUNK_RETRY_COUNT = 2
         private const val MIN_PARTIAL_REUSE_BYTES = 64L * 1024L

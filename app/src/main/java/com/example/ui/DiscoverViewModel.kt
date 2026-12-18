@@ -21,11 +21,15 @@ import com.example.playback.PlaybackServiceBridge
 import com.example.playback.YouTubeIFrameFallbackBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -218,17 +222,33 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun prefetchTopTracks(tracks: List<InnertubeTrack>, source: TrackSource) {
+    private fun prefetchTopTracks(
+        tracks: List<InnertubeTrack>,
+        source: TrackSource,
+        limit: Int = 5,
+    ) {
         if (tracks.isEmpty()) return
         prefetchJob?.cancel()
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            for (track in tracks.take(3)) {
-                runCatching {
-                    innertubeRepo.resolvePlayableAudioTrack(
-                        track = track,
-                        source = source,
-                        timeoutMs = 4_000L,
-                    )
+            val storage = app.offlineAndCachePreferences.settingsFlow.first()
+            if (storage.offlineModeEnabled || storage.dataSaverEnabled) return@launch
+            val gate = Semaphore(2)
+            coroutineScope {
+                for (track in tracks.take(limit)) {
+                    launch {
+                        gate.withPermit {
+                            val playable = runCatching {
+                                innertubeRepo.resolvePlayableAudioTrack(
+                                    track = track,
+                                    source = source,
+                                    timeoutMs = 5_000L,
+                                ).getOrNull()
+                            }.getOrNull() ?: return@withPermit
+                            runCatching {
+                                app.downloadAndCacheManager.preloadTrackPrefix(playable)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -254,6 +274,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     statusMessage = if (tracks.isEmpty()) "No tracks returned for ${mood.title}" else null,
                 )
             }
+            prefetchTopTracks(tracks, TrackSource.QUICK_PICKS)
         }
     }
 
@@ -328,6 +349,9 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+            if (page != null) {
+                prefetchTopTracks(page.topSongs, TrackSource.SEARCH)
+            }
         }
     }
 
@@ -366,6 +390,9 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+            if (page != null) {
+                prefetchTopTracks(page.tracks, TrackSource.ALBUM)
+            }
         }
     }
 
@@ -399,6 +426,9 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                         errorMessage = null,
                     )
                 }
+            }
+            if (page != null) {
+                prefetchTopTracks(page.tracks, TrackSource.PLAYLIST)
             }
         }
     }
