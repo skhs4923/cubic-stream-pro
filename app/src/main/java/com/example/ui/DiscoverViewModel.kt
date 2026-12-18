@@ -73,6 +73,8 @@ data class DiscoverUiState(
     val collectionStack: List<OnlineCollectionUiState> = emptyList(),
     val browsingCollection: OnlineCollectionUiState? = null,
     val followedArtistIds: Set<String> = emptySet(),
+    val preferredLanguages: List<String> = emptyList(),
+    val showLanguageOnboarding: Boolean = false,
     val activeClientLabel: String = "WEB_REMIX",
     val statusMessage: String? = null,
 )
@@ -88,6 +90,8 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         DiscoverUiState(
             activeClientLabel = innertubeRepo.lastWorkingClientName,
             followedArtistIds = loadPersistedFollowedArtistIds(),
+            preferredLanguages = loadPersistedPreferredLanguages(),
+            showLanguageOnboarding = !discoverPrefs.getBoolean(KEY_HAS_SELECTED_LANGUAGES, false),
         ),
     )
     val uiState: StateFlow<DiscoverUiState> = _uiState.asStateFlow()
@@ -99,6 +103,42 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         return discoverPrefs.getStringSet(KEY_FOLLOWED_ARTIST_IDS, emptySet())
             ?.toSet()
             ?: emptySet()
+    }
+
+    private fun loadPersistedPreferredLanguages(): List<String> {
+        return discoverPrefs.getStringSet(KEY_PREFERRED_LANGUAGES, emptySet())
+            ?.filter { it.isNotBlank() }
+            ?.sorted()
+            ?: emptyList()
+    }
+
+    fun savePreferredLanguages(languages: List<String>) {
+        val cleaned = languages.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        discoverPrefs.edit()
+            .putBoolean(KEY_HAS_SELECTED_LANGUAGES, true)
+            .putStringSet(KEY_PREFERRED_LANGUAGES, cleaned.toHashSet())
+            .apply()
+        _uiState.update {
+            it.copy(
+                preferredLanguages = cleaned,
+                showLanguageOnboarding = false,
+                statusMessage = if (cleaned.isNotEmpty()) {
+                    "Personalizing Home for ${cleaned.joinToString(", ")}"
+                } else {
+                    null
+                },
+            )
+        }
+        if (cleaned.isNotEmpty()) {
+            loadHomeFeed(forceRefreshQuickPicks = false)
+        }
+    }
+
+    fun skipLanguageOnboarding() {
+        discoverPrefs.edit()
+            .putBoolean(KEY_HAS_SELECTED_LANGUAGES, true)
+            .apply()
+        _uiState.update { it.copy(showLanguageOnboarding = false) }
     }
 
     fun toggleFollowArtist(artistId: String, artistName: String? = null) {
@@ -143,15 +183,56 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingFeed = true) }
             val feed = innertubeRepo.getHomeFeed(forceRefreshQuickPicks = forceRefreshQuickPicks)
+            val languages = _uiState.value.preferredLanguages
+            val mergedFeed = if (languages.isNotEmpty()) {
+                val langTracks = fetchLanguageRecommendedTracks(languages)
+                if (langTracks.isNotEmpty()) {
+                    val label = "Picked for you • ${languages.joinToString(", ")}"
+                    val langSection = com.cubicmusic.innertube.InnertubeHomeSection(
+                        title = label,
+                        tracks = langTracks,
+                    )
+                    val remainingSections = feed.sections.filterNot { it.title.startsWith("Picked for you •") }
+                    val mergedQuickPicks = (langTracks + feed.quickPicks).distinctBy { it.mediaId }
+                    feed.copy(
+                        quickPicks = mergedQuickPicks,
+                        sections = listOf(langSection) + remainingSections,
+                    )
+                } else {
+                    feed
+                }
+            } else {
+                feed
+            }
             _uiState.update {
                 it.copy(
                     isLoadingFeed = false,
-                    homeFeed = feed,
+                    homeFeed = mergedFeed,
                     activeClientLabel = innertubeRepo.lastWorkingClientName,
                 )
             }
-            prefetchTopTracks(feed.quickPicks, TrackSource.QUICK_PICKS)
+            prefetchTopTracks(mergedFeed.quickPicks, TrackSource.QUICK_PICKS)
         }
+    }
+
+    private suspend fun fetchLanguageRecommendedTracks(languages: List<String>): List<InnertubeTrack> {
+        val lists = languages.take(3).map { lang ->
+            runCatching {
+                innertubeRepo.search("Top $lang Hits", SearchFilter.SONGS).tracks.take(10)
+            }.getOrDefault(emptyList())
+        }
+        val merged = mutableListOf<InnertubeTrack>()
+        val seen = HashSet<String>()
+        val maxLen = lists.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until maxLen) {
+            for (list in lists) {
+                val t = list.getOrNull(i) ?: continue
+                if (seen.add(t.mediaId)) {
+                    merged += t
+                }
+            }
+        }
+        return merged.take(18)
     }
 
     fun updateQuery(newQuery: String) {
@@ -732,5 +813,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     companion object {
         private const val PREFS_NAME = "cubic_discover_prefs"
         private const val KEY_FOLLOWED_ARTIST_IDS = "followed_artist_ids"
+        private const val KEY_HAS_SELECTED_LANGUAGES = "has_selected_languages"
+        private const val KEY_PREFERRED_LANGUAGES = "preferred_languages"
     }
 }

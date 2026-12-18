@@ -106,6 +106,7 @@ import com.example.ui.components.SettingsAssistantOverlay
 import com.example.ui.components.SettingsOverlayScreen
 import com.example.ui.components.ShazamRecognitionDialog
 import com.example.ui.components.SleepTimerOverlaySheet
+import com.example.ui.components.LanguageOnboardingDialog
 import com.example.ui.components.SpotifyBottomNavBar
 import com.example.ui.components.SpotifyNavDestination
 import com.example.ui.components.ThemeSelectorDialog
@@ -1426,6 +1427,14 @@ private fun CubicMusicRoot(
             currentSettings = themeSettings,
             onDismiss = { themeDialogVisible = false },
             onSelectSettings = viewModel::updateThemeSettings,
+        )
+
+        // First-launch preferred music language picker (shown once)
+        LanguageOnboardingDialog(
+            visible = discoverState.showLanguageOnboarding,
+            initialSelected = discoverState.preferredLanguages,
+            onConfirm = discoverViewModel::savePreferredLanguages,
+            onSkip = discoverViewModel::skipLanguageOnboarding,
         )
 
         if (profileDialogVisible) {
