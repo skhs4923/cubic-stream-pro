@@ -114,9 +114,13 @@ class InnertubeHttpClient(
     ): List<InnertubeClientType> {
         val base = InnertubeClientType.DIRECT_STREAM_FALLBACK_ORDER
         val preferred = preferredClient ?: preferredDirectClientRef.get()
+        // Never promote heavy JS-scraping NEWPIPE_EXTRACTOR ahead of fast JSON /player clients
+        val fastPreferred = preferred?.takeUnless {
+            it == InnertubeClientType.NEWPIPE_EXTRACTOR && preferredClient == null
+        }
         val ordered = buildList {
-            if (preferred != null && preferred in base) {
-                add(preferred)
+            if (fastPreferred != null && fastPreferred in base) {
+                add(fastPreferred)
             }
             for (c in base) {
                 if (c !in this) add(c)
@@ -474,20 +478,32 @@ class InnertubeHttpClient(
                 var found: StreamResolutionResult.Success? = null
                 for (clientType in clientOrder) {
                     tried += clientType.clientName
-                    val direct = if (clientType == InnertubeClientType.NEWPIPE_EXTRACTOR) {
-                        newPipeFallback.extractBestAudioStream(
-                            videoId = cleanYtId,
-                            poTokenEngine = poTokenEngine,
-                            validateReachability = validateReachability,
-                        )?.takeUnless { it.streamUrl in failedStreamUrls }
+                    val perClientTimeoutMs = if (timeoutMs != null) {
+                        if (clientType == InnertubeClientType.NEWPIPE_EXTRACTOR) 5_000L else 3_000L
                     } else {
-                        tryResolveDirectYouTubeAudio(
-                            videoId = cleanYtId,
-                            clientType = clientType,
-                            visitorData = poBundle?.visitorData,
-                            poToken = poBundle?.poToken,
-                            validateReachability = validateReachability,
-                        )
+                        null
+                    }
+                    val attempt: suspend () -> StreamSourceCandidate? = {
+                        if (clientType == InnertubeClientType.NEWPIPE_EXTRACTOR) {
+                            newPipeFallback.extractBestAudioStream(
+                                videoId = cleanYtId,
+                                poTokenEngine = poTokenEngine,
+                                validateReachability = validateReachability,
+                            )?.takeUnless { it.streamUrl in failedStreamUrls }
+                        } else {
+                            tryResolveDirectYouTubeAudio(
+                                videoId = cleanYtId,
+                                clientType = clientType,
+                                visitorData = poBundle?.visitorData,
+                                poToken = poBundle?.poToken,
+                                validateReachability = validateReachability,
+                            )
+                        }
+                    }
+                    val direct = if (perClientTimeoutMs != null) {
+                        withTimeoutOrNull(perClientTimeoutMs) { attempt() }
+                    } else {
+                        attempt()
                     }
                     if (direct != null) {
                         Timber.i(

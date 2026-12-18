@@ -3,12 +3,14 @@ package com.example.playback
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSink
@@ -175,7 +177,12 @@ class CubicDownloadAndCacheManager(
         val httpFactory = OkHttpDataSource.Factory(okHttpClient)
             .setUserAgent(null)
 
-        val resolvingHttpFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
+        // Chunked Range requests (512 KB) bypass YouTube googlevideo.com single-stream throttling.
+        val chunkedHttpFactory = DataSource.Factory {
+            ChunkedRangeDataSource(httpFactory.createDataSource(), CHUNK_SIZE_BYTES)
+        }
+
+        val resolvingHttpFactory = ResolvingDataSource.Factory(chunkedHttpFactory) { dataSpec ->
             resolveDataSpecWithUserAgent(dataSpec, userAgentResolver)
         }
         val defaultUpstream = DefaultDataSource.Factory(context, resolvingHttpFactory)
@@ -1601,6 +1608,118 @@ class CubicDownloadAndCacheManager(
             val updatedHeaders = dataSpec.httpRequestHeaders.toMutableMap()
             updatedHeaders["User-Agent"] = effectiveUa
             return dataSpec.withRequestHeaders(updatedHeaders)
+        }
+    }
+
+    /**
+     * Splits unbounded `googlevideo.com` stream reads into fixed [chunkSizeBytes] HTTP Range
+     * requests so ExoPlayer avoids YouTube's single-stream CDN throttling.
+     */
+    private class ChunkedRangeDataSource(
+        private val upstream: DataSource,
+        private val chunkSizeBytes: Long,
+    ) : DataSource {
+        private var baseSpec: DataSpec? = null
+        private var chunkedActive = false
+        private var currentPosition = 0L
+        private var totalLength = C.LENGTH_UNSET.toLong()
+        private var chunkBytesRead = 0L
+        private var upstreamOpen = false
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            upstream.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            baseSpec = dataSpec
+            currentPosition = dataSpec.position
+            totalLength = C.LENGTH_UNSET.toLong()
+            chunkBytesRead = 0L
+            val host = dataSpec.uri.host.orEmpty().lowercase()
+            chunkedActive = host.contains("googlevideo.com") && dataSpec.length == C.LENGTH_UNSET.toLong()
+
+            if (!chunkedActive) {
+                upstreamOpen = true
+                return upstream.open(dataSpec)
+            }
+
+            openChunk(currentPosition)
+            return if (totalLength != C.LENGTH_UNSET.toLong() && totalLength > currentPosition) {
+                totalLength - currentPosition
+            } else {
+                C.LENGTH_UNSET.toLong()
+            }
+        }
+
+        private fun openChunk(position: Long) {
+            val spec = baseSpec ?: error("Missing base DataSpec")
+            val chunkLen = if (totalLength != C.LENGTH_UNSET.toLong()) {
+                minOf(chunkSizeBytes, (totalLength - position).coerceAtLeast(0L))
+            } else {
+                chunkSizeBytes
+            }
+            val chunkSpec = spec.buildUpon()
+                .setPosition(position)
+                .setLength(chunkLen)
+                .build()
+            upstream.open(chunkSpec)
+            upstreamOpen = true
+            chunkBytesRead = 0L
+
+            if (totalLength == C.LENGTH_UNSET.toLong()) {
+                val contentRange = upstream.responseHeaders.entries
+                    .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+                    ?.value
+                    ?.firstOrNull()
+                val parsedTotal = contentRange?.substringAfterLast('/')?.toLongOrNull()
+                if (parsedTotal != null && parsedTotal > 0L) {
+                    totalLength = parsedTotal
+                }
+            }
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            if (!chunkedActive) {
+                return upstream.read(buffer, offset, length)
+            }
+            if (totalLength != C.LENGTH_UNSET.toLong() && currentPosition >= totalLength) {
+                return C.RESULT_END_OF_INPUT
+            }
+            val bytes = upstream.read(buffer, offset, length)
+            if (bytes != C.RESULT_END_OF_INPUT) {
+                currentPosition += bytes
+                chunkBytesRead += bytes
+                return bytes
+            }
+            if (chunkBytesRead <= 0L) {
+                return C.RESULT_END_OF_INPUT
+            }
+            if (totalLength != C.LENGTH_UNSET.toLong() && currentPosition >= totalLength) {
+                return C.RESULT_END_OF_INPUT
+            }
+            runCatching { upstream.close() }
+            upstreamOpen = false
+            openChunk(currentPosition)
+            val nextBytes = upstream.read(buffer, offset, length)
+            if (nextBytes != C.RESULT_END_OF_INPUT) {
+                currentPosition += nextBytes
+                chunkBytesRead += nextBytes
+            }
+            return nextBytes
+        }
+
+        override fun getUri(): Uri? = upstream.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+        override fun close() {
+            baseSpec = null
+            chunkedActive = false
+            if (upstreamOpen) {
+                upstreamOpen = false
+                upstream.close()
+            }
         }
     }
 }
