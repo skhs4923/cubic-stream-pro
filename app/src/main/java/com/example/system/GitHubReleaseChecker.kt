@@ -69,6 +69,9 @@ object GitHubReleaseChecker {
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
+                    if (response.code == 403 || response.code == 429) {
+                        checkLatestViaWebRedirect(installed)?.let { return@withContext it }
+                    }
                     return@withContext ReleaseCheckState(
                         currentVersion = installed,
                         isChecking = false,
@@ -259,6 +262,46 @@ object GitHubReleaseChecker {
         }
         context.startActivity(installIntent)
         return true
+    }
+
+    private fun checkLatestViaWebRedirect(installed: String): ReleaseCheckState? {
+        return try {
+            val redirectClient = client.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+            val req = Request.Builder()
+                .url("${ReleaseCheckState.DEFAULT_RELEASES_URL}/latest")
+                .header("User-Agent", "MusicStreamPro/$installed (Android)")
+                .get()
+                .build()
+            redirectClient.newCall(req).execute().use { resp ->
+                val location = resp.header("Location").orEmpty()
+                val tag = location.substringAfter("/releases/tag/", "").substringBefore('?').substringBefore('#').trim()
+                if (tag.isBlank()) return null
+                val apkName = "MusicStreamPro-$tag.apk"
+                val apkUrl = "${ReleaseCheckState.DEFAULT_RELEASES_URL}/download/$tag/$apkName"
+                val newer = isRemoteVersionNewer(installed = installed, remote = tag)
+                ReleaseCheckState(
+                    currentVersion = installed,
+                    isChecking = false,
+                    latestTag = tag,
+                    releaseName = "Music Stream Pro $tag",
+                    releaseUrl = "${ReleaseCheckState.DEFAULT_RELEASES_URL}/tag/$tag",
+                    apkDownloadUrl = apkUrl,
+                    apkFileName = apkName,
+                    isUpdateAvailable = newer,
+                    statusMessage = if (newer) {
+                        "Update available: $tag — ready to download in-app"
+                    } else {
+                        "Up to date — v$installed matches latest release ($tag)"
+                    },
+                )
+            }
+        } catch (t: Throwable) {
+            Timber.d(t, "GitHub web redirect release check failed")
+            null
+        }
     }
 
     internal fun isRemoteVersionNewer(installed: String, remote: String): Boolean {
