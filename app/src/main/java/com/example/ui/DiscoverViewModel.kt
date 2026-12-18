@@ -19,6 +19,7 @@ import com.example.data.TrackSource
 import com.example.data.db.entities.SearchHistoryEntity
 import com.example.playback.PlaybackServiceBridge
 import com.example.playback.YouTubeIFrameFallbackBridge
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,6 +118,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     private var searchJob: Job? = null
     private var browseJob: Job? = null
     private var playJob: Job? = null
+    private var prefetchJob: Job? = null
 
     init {
         loadHomeFeed(forceRefreshQuickPicks = false)
@@ -144,6 +146,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     activeClientLabel = innertubeRepo.lastWorkingClientName,
                 )
             }
+            prefetchTopTracks(feed.quickPicks, TrackSource.QUICK_PICKS)
         }
     }
 
@@ -210,6 +213,23 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     searchResult = result,
                     activeClientLabel = innertubeRepo.lastWorkingClientName,
                 )
+            }
+            prefetchTopTracks(result.tracks, TrackSource.SEARCH)
+        }
+    }
+
+    private fun prefetchTopTracks(tracks: List<InnertubeTrack>, source: TrackSource) {
+        if (tracks.isEmpty()) return
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            for (track in tracks.take(3)) {
+                runCatching {
+                    innertubeRepo.resolvePlayableAudioTrack(
+                        track = track,
+                        source = source,
+                        timeoutMs = 4_000L,
+                    )
+                }
             }
         }
     }
