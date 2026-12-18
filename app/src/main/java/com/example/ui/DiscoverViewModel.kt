@@ -21,6 +21,7 @@ import com.example.playback.PlaybackServiceBridge
 import com.example.playback.YouTubeIFrameFallbackBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
@@ -266,13 +267,13 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
         val lists = coroutineScope {
             val relatedDeferred = chosenSeeds.map { seedId ->
-                kotlinx.coroutines.async {
+                async {
                     runCatching { innertubeRepo.getRelatedTracks(seedId).take(10) }
                         .getOrDefault(emptyList())
                 }
             }
             val artistDeferred = chosenArtists.map { artist ->
-                kotlinx.coroutines.async {
+                async {
                     runCatching { innertubeRepo.search("$artist songs", SearchFilter.SONGS).tracks.take(8) }
                         .getOrDefault(emptyList())
                 }
