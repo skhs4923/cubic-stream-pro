@@ -1543,11 +1543,19 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                     context = appContext,
                     downloadUrl = url,
                     fileName = fileName,
-                    onProgress = { pct ->
+                    expectedBytes = current.apkSizeBytes,
+                    onProgress = { pct, doneBytes, totalBytes ->
+                        val doneMb = doneBytes / (1024.0 * 1024.0)
+                        val msg = if (totalBytes > 0L) {
+                            val totalMb = totalBytes / (1024.0 * 1024.0)
+                            String.format("Downloading… %.1f / %.1f MB (%d%%)", doneMb, totalMb, pct)
+                        } else {
+                            String.format("Downloading… %.1f MB", doneMb)
+                        }
                         _releaseCheckState.update {
                             it.copy(
                                 downloadProgress = pct,
-                                statusMessage = "Downloading $fileName… $pct%",
+                                statusMessage = msg,
                             )
                         }
                     },

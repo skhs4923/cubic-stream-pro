@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.cubicmusic.innertube.Ipv4FirstDns
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,6 +27,7 @@ data class ReleaseCheckState(
     val releaseUrl: String = DEFAULT_RELEASES_URL,
     val apkDownloadUrl: String? = null,
     val apkFileName: String? = null,
+    val apkSizeBytes: Long = 0L,
     val isUpdateAvailable: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Int = 0,
@@ -47,8 +49,9 @@ object GitHubReleaseChecker {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(Ipv4FirstDns())
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -89,6 +92,7 @@ object GitHubReleaseChecker {
 
                 var apkUrl: String? = null
                 var apkName: String? = null
+                var apkSize = 0L
                 val assets = json.optJSONArray("assets")
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
@@ -101,6 +105,7 @@ object GitHubReleaseChecker {
                         ) {
                             apkUrl = candidateUrl
                             apkName = candidateName
+                            apkSize = asset.optLong("size", 0L).coerceAtLeast(0L)
                             break
                         }
                     }
@@ -116,6 +121,7 @@ object GitHubReleaseChecker {
                     releaseUrl = htmlUrl,
                     apkDownloadUrl = apkUrl,
                     apkFileName = apkName,
+                    apkSizeBytes = apkSize,
                     isUpdateAvailable = newer,
                     statusMessage = when {
                         newer && apkUrl != null -> "Update available: $tag — ready to download in-app"
@@ -139,53 +145,88 @@ object GitHubReleaseChecker {
         context: Context,
         downloadUrl: String,
         fileName: String,
-        onProgress: (Int) -> Unit,
+        expectedBytes: Long = 0L,
+        onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Clean up any older downloaded APKs
         updatesDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
 
         val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             .ifBlank { "MusicStreamPro-update.apk" }
         val targetFile = File(updatesDir, safeName)
 
-        val request = Request.Builder()
-            .url(downloadUrl)
-            .header("User-Agent", "MusicStreamPro/${BuildConfig.VERSION_NAME} (Android)")
-            .get()
-            .build()
+        var downloadedBytes = 0L
+        var totalBytes = expectedBytes.coerceAtLeast(0L)
+        var lastReportedPct = -1
+        var lastReportedBytes = 0L
+        var lastError: Throwable? = null
 
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                error("Download failed (HTTP ${response.code})")
-            }
-            val body = response.body ?: error("Empty APK response body")
-            val totalBytes = body.contentLength()
-            var downloadedBytes = 0L
-            var lastReported = -1
+        for (attempt in 1..3) {
+            try {
+                val reqBuilder = Request.Builder()
+                    .url(downloadUrl)
+                    .header("User-Agent", "MusicStreamPro/${BuildConfig.VERSION_NAME} (Android)")
+                    .header("Accept-Encoding", "identity")
+                    .get()
+                if (downloadedBytes > 0L) {
+                    reqBuilder.header("Range", "bytes=$downloadedBytes-")
+                }
 
-            body.byteStream().use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    val buffer = ByteArray(32 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        downloadedBytes += read
-                        if (totalBytes > 0L) {
-                            val pct = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                            if (pct != lastReported) {
-                                lastReported = pct
-                                onProgress(pct)
-                            }
+                client.newCall(reqBuilder.build()).execute().use { response ->
+                    if (response.code != 200 && response.code != 206) {
+                        error("Download failed (HTTP ${response.code})")
+                    }
+                    val body = response.body ?: error("Empty APK response body")
+                    val append = downloadedBytes > 0L && response.code == 206
+                    if (!append) {
+                        downloadedBytes = 0L
+                        if (body.contentLength() > 0L) {
+                            totalBytes = body.contentLength()
+                        }
+                    } else if (totalBytes <= 0L) {
+                        val contentRangeTotal = response.header("Content-Range")
+                            ?.substringAfterLast('/')
+                            ?.toLongOrNull()
+                        if (contentRangeTotal != null && contentRangeTotal > 0L) {
+                            totalBytes = contentRangeTotal
+                        } else if (body.contentLength() > 0L) {
+                            totalBytes = downloadedBytes + body.contentLength()
                         }
                     }
-                    output.flush()
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(targetFile, append).use { output ->
+                            val buffer = ByteArray(32 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloadedBytes += read
+                                val pct = if (totalBytes > 0L) {
+                                    ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                } else {
+                                    0
+                                }
+                                if (pct != lastReportedPct || downloadedBytes - lastReportedBytes >= 256L * 1024L) {
+                                    lastReportedPct = pct
+                                    lastReportedBytes = downloadedBytes
+                                    onProgress(pct, downloadedBytes, totalBytes)
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
                 }
+                if (totalBytes <= 0L || downloadedBytes >= totalBytes) {
+                    onProgress(100, downloadedBytes, maxOf(totalBytes, downloadedBytes))
+                    return@withContext targetFile
+                }
+            } catch (t: Throwable) {
+                lastError = t
+                Timber.w(t, "APK download attempt %d failed at %d bytes", attempt, downloadedBytes)
             }
         }
-        onProgress(100)
-        targetFile
+        throw lastError ?: IllegalStateException("APK download incomplete ($downloadedBytes / $totalBytes bytes)")
     }
 
     /**

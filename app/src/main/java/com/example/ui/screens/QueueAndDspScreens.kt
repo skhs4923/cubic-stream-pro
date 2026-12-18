@@ -1619,7 +1619,12 @@ fun AudioEngineDspScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text(stringResource(R.string.release_checker_check_now), maxLines = 1)
+                    Text(
+                        "Check",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
 
                 OutlinedButton(
@@ -1631,7 +1636,12 @@ fun AudioEngineDspScreen(
                 ) {
                     Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.release_checker_open_github), maxLines = 1)
+                    Text(
+                        "GitHub",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
