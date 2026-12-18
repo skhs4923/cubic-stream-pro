@@ -21,6 +21,9 @@
     <!-- Runtime microphone permission for Shazam-style song recognition -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Direct in-app APK update installer (sideloaded personal builds) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Optional Android TV Leanback support without restricting phones/tablets -->
     <uses-feature
         android:name="android.software.leanback"
@@ -115,6 +118,17 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/cubic_music_widget_compact_info" />
         </receiver>
+
+        <!-- FileProvider for launching downloaded in-app APK updates -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 

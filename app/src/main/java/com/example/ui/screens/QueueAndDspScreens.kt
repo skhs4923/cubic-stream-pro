@@ -60,6 +60,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -411,6 +412,7 @@ fun AudioEngineDspScreen(
     onOpenSoundCapsule: () -> Unit = {},
     onEnterTvMode: () -> Unit = {},
     onCheckUpdates: () -> Unit = {},
+    onDownloadUpdate: () -> Unit = {},
     onOpenReleaseUrl: (String) -> Unit = {},
     discordConnectionState: DiscordConnectionState = DiscordConnectionState.Disconnected,
     onConnectDiscord: (String, String?) -> Unit = { _, _ -> },
@@ -1568,13 +1570,42 @@ fun AudioEngineDspScreen(
                 },
             )
 
+            if (releaseCheckState.isDownloading) {
+                LinearProgressIndicator(
+                    progress = { (releaseCheckState.downloadProgress / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (releaseCheckState.isUpdateAvailable && releaseCheckState.apkDownloadUrl != null) {
+                Button(
+                    onClick = onDownloadUpdate,
+                    enabled = !releaseCheckState.isDownloading,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("download_install_apk_button"),
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (releaseCheckState.isDownloading) {
+                            "Downloading ${releaseCheckState.downloadProgress}%…"
+                        } else {
+                            "Download & Install ${releaseCheckState.latestTag ?: "Update"}"
+                        },
+                        maxLines = 1,
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
                     onClick = onCheckUpdates,
-                    enabled = !releaseCheckState.isChecking,
+                    enabled = !releaseCheckState.isChecking && !releaseCheckState.isDownloading,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)

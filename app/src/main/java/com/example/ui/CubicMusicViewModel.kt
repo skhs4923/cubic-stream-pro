@@ -1514,13 +1514,67 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun checkForAppUpdates() {
-        if (_releaseCheckState.value.isChecking) return
+        if (_releaseCheckState.value.isChecking || _releaseCheckState.value.isDownloading) return
         viewModelScope.launch {
             _releaseCheckState.update {
                 it.copy(isChecking = true, statusMessage = "Checking GitHub Releases…")
             }
             val result = GitHubReleaseChecker.checkLatestRelease()
             _releaseCheckState.value = result
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context) {
+        val current = _releaseCheckState.value
+        val url = current.apkDownloadUrl ?: return
+        if (current.isDownloading) return
+        val fileName = current.apkFileName ?: "MusicStreamPro-${current.latestTag ?: "latest"}.apk"
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            _releaseCheckState.update {
+                it.copy(
+                    isDownloading = true,
+                    downloadProgress = 0,
+                    statusMessage = "Downloading $fileName… 0%",
+                )
+            }
+            runCatching {
+                GitHubReleaseChecker.downloadApk(
+                    context = appContext,
+                    downloadUrl = url,
+                    fileName = fileName,
+                    onProgress = { pct ->
+                        _releaseCheckState.update {
+                            it.copy(
+                                downloadProgress = pct,
+                                statusMessage = "Downloading $fileName… $pct%",
+                            )
+                        }
+                    },
+                )
+            }.onSuccess { apkFile ->
+                val launched = runCatching {
+                    GitHubReleaseChecker.installApk(appContext, apkFile)
+                }.getOrDefault(false)
+                _releaseCheckState.update {
+                    it.copy(
+                        isDownloading = false,
+                        downloadProgress = 100,
+                        statusMessage = if (launched) {
+                            "Installer opened for $fileName"
+                        } else {
+                            "Allow 'Install unknown apps', then tap Download & Install again"
+                        },
+                    )
+                }
+            }.onFailure { err ->
+                _releaseCheckState.update {
+                    it.copy(
+                        isDownloading = false,
+                        statusMessage = "Update download failed: ${err.localizedMessage ?: "unknown error"}",
+                    )
+                }
+            }
         }
     }
 
