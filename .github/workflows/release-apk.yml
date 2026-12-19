@@ -54,7 +54,25 @@ jobs:
           fi
           keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256|SHA1|Alias" || true
 
+      - name: Configure Firebase secrets
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "Writing app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret"
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d ' \t\r\n' | base64 -d > app/google-services.json
+          fi
+          if [ -n "$FIREBASE_API_KEY" ]; then
+            echo "Configuring .env with FIREBASE_API_KEY secret"
+            printf 'FIREBASE_API_KEY=%s\n' "$FIREBASE_API_KEY" > .env
+          elif [ ! -f app/google-services.json ]; then
+            echo "::warning::Neither FIREBASE_API_KEY nor GOOGLE_SERVICES_JSON_BASE64 GitHub Secret is set — Google Sign-In & Cloud Sync will show 'Firebase API key missing'."
+          fi
+
       - name: Build Debug APK
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
         run: |
           chmod +x ./gradlew
           ./gradlew :app:assembleDebug --no-daemon

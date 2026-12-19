@@ -152,7 +152,7 @@ object CloudFirebaseBootstrap {
                 val apiKey = resolveConfiguredApiKey(appContext)
                 if (apiKey.isNullOrBlank()) {
                     val reason =
-                        "Firebase API key missing: set FIREBASE_API_KEY in AI Studio Secrets (or R.string.firebase_web_api_key / app/google-services.json) for project $PROJECT_ID and rebuild."
+                        "Firebase API key missing: set FIREBASE_API_KEY in AI Studio Secrets or GitHub Actions Secrets (or add app/google-services.json) for project $PROJECT_ID and rebuild."
                     lastInitFailureReason = reason
                     Log.w("CloudSync", reason)
                     Timber.w("CloudSync: %s", reason)
