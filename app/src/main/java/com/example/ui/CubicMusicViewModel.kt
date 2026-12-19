@@ -325,6 +325,7 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         PlaybackServiceBridge.ensureConnected(app)
+        restoreCachedUpdateIfPresent()
         YouTubeIFrameFallbackBridge.onExternalTrackRequested = { tracks, index ->
             playTrackFromList(tracks, index)
         }
@@ -1513,6 +1514,25 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun restoreCachedUpdateIfPresent() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cached = GitHubReleaseChecker.findCachedApk(app) ?: return@launch
+            val installedTag = "v${com.example.BuildConfig.VERSION_NAME}"
+            if (cached.name.contains(installedTag, ignoreCase = true)) {
+                runCatching { cached.delete() }
+                return@launch
+            }
+            _releaseCheckState.update { current ->
+                if (current.isDownloading || current.downloadedApkPath != null) return@update current
+                current.copy(
+                    apkFileName = current.apkFileName ?: cached.name,
+                    downloadedApkPath = cached.absolutePath,
+                    statusMessage = "Downloaded ${cached.name} — tap Install to update",
+                )
+            }
+        }
+    }
+
     fun checkForAppUpdates() {
         if (_releaseCheckState.value.isChecking || _releaseCheckState.value.isDownloading) return
         viewModelScope.launch {
@@ -1520,11 +1540,25 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                 it.copy(isChecking = true, statusMessage = "Checking GitHub Releases…")
             }
             val result = GitHubReleaseChecker.checkLatestRelease()
-            _releaseCheckState.value = result
+            val cached = GitHubReleaseChecker.findCachedApk(
+                context = app,
+                expectedFileName = result.apkFileName,
+                expectedTag = result.latestTag,
+                expectedBytes = result.apkSizeBytes,
+            )
+            _releaseCheckState.value = if (cached != null) {
+                result.copy(
+                    apkFileName = result.apkFileName ?: cached.name,
+                    downloadedApkPath = cached.absolutePath,
+                    statusMessage = "${result.latestTag ?: cached.name} downloaded — tap Install to update",
+                )
+            } else {
+                result
+            }
         }
     }
 
-    fun downloadAndInstallUpdate(context: Context) {
+    fun downloadUpdate(context: Context) {
         val current = _releaseCheckState.value
         val url = current.apkDownloadUrl ?: return
         if (current.isDownloading) return
@@ -1535,6 +1569,7 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                 it.copy(
                     isDownloading = true,
                     downloadProgress = 0,
+                    downloadedApkPath = null,
                     statusMessage = "Downloading $fileName… 0%",
                 )
             }
@@ -1561,18 +1596,13 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                     },
                 )
             }.onSuccess { apkFile ->
-                val launched = runCatching {
-                    GitHubReleaseChecker.installApk(appContext, apkFile)
-                }.getOrDefault(false)
                 _releaseCheckState.update {
                     it.copy(
                         isDownloading = false,
                         downloadProgress = 100,
-                        statusMessage = if (launched) {
-                            "Installer opened for $fileName"
-                        } else {
-                            "Allow 'Install unknown apps', then tap Download & Install again"
-                        },
+                        apkFileName = apkFile.name,
+                        downloadedApkPath = apkFile.absolutePath,
+                        statusMessage = "Downloaded ${apkFile.name} — tap Install to update",
                     )
                 }
             }.onFailure { err ->
@@ -1583,6 +1613,40 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 }
             }
+        }
+    }
+
+    fun installDownloadedUpdate(context: Context) {
+        val current = _releaseCheckState.value
+        val file = current.downloadedApkPath
+            ?.let { java.io.File(it) }
+            ?.takeIf { it.isFile && it.length() > 100_000L }
+            ?: GitHubReleaseChecker.findCachedApk(
+                context = app,
+                expectedFileName = current.apkFileName,
+                expectedTag = current.latestTag,
+            )
+        if (file == null) {
+            _releaseCheckState.update {
+                it.copy(
+                    downloadedApkPath = null,
+                    statusMessage = "Downloaded APK not found — tap Download again",
+                )
+            }
+            return
+        }
+        val launched = runCatching {
+            GitHubReleaseChecker.installApk(context.applicationContext, file)
+        }.getOrDefault(false)
+        _releaseCheckState.update {
+            it.copy(
+                downloadedApkPath = file.absolutePath,
+                statusMessage = if (launched) {
+                    "Installer opened for ${file.name}"
+                } else {
+                    "Allow 'Install unknown apps', then tap Install again"
+                },
+            )
         }
     }
 

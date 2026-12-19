@@ -1022,7 +1022,8 @@ private fun CubicMusicRoot(
                                     onOpenSoundCapsule = { selectedTab = CubicTab.CAPSULE },
                                     onEnterTvMode = { tvPreviewMode = true },
                                     onCheckUpdates = viewModel::checkForAppUpdates,
-                                    onDownloadUpdate = { viewModel.downloadAndInstallUpdate(context) },
+                                    onDownloadUpdate = { viewModel.downloadUpdate(context) },
+                                    onInstallUpdate = { viewModel.installDownloadedUpdate(context) },
                                     onOpenReleaseUrl = { url ->
                                         runCatching {
                                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -1078,7 +1079,8 @@ private fun CubicMusicRoot(
                     tvPreviewMode = true
                 },
                 onCheckUpdates = viewModel::checkForAppUpdates,
-                onDownloadUpdate = { viewModel.downloadAndInstallUpdate(context) },
+                onDownloadUpdate = { viewModel.downloadUpdate(context) },
+                onInstallUpdate = { viewModel.installDownloadedUpdate(context) },
                 onOpenReleaseUrl = { url ->
                     runCatching {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))

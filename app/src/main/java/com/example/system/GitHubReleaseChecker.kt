@@ -28,6 +28,7 @@ data class ReleaseCheckState(
     val apkDownloadUrl: String? = null,
     val apkFileName: String? = null,
     val apkSizeBytes: Long = 0L,
+    val downloadedApkPath: String? = null,
     val isUpdateAvailable: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Int = 0,
@@ -144,6 +145,39 @@ object GitHubReleaseChecker {
         }
     }
 
+    fun findCachedApk(
+        context: Context,
+        expectedFileName: String? = null,
+        expectedTag: String? = null,
+        expectedBytes: Long = 0L,
+    ): File? {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.isDirectory) return null
+        val apks = updatesDir.listFiles { f ->
+            f.isFile && f.name.endsWith(".apk", ignoreCase = true) && !f.name.endsWith(".part") && f.length() > 100_000L
+        }.orEmpty()
+        if (apks.isEmpty()) return null
+
+        val match = when {
+            !expectedFileName.isNullOrBlank() -> apks.firstOrNull {
+                it.name.equals(sanitizeApkFileName(expectedFileName), ignoreCase = true)
+            }
+            !expectedTag.isNullOrBlank() -> apks.firstOrNull {
+                it.name.contains(expectedTag, ignoreCase = true)
+            }
+            else -> apks.maxByOrNull { it.lastModified() }
+        } ?: return null
+
+        if (expectedBytes > 0L && match.length() < expectedBytes) {
+            return null
+        }
+        return match
+    }
+
+    private fun sanitizeApkFileName(fileName: String): String =
+        fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "MusicStreamPro-update.apk" }
+
     suspend fun downloadApk(
         context: Context,
         downloadUrl: String,
@@ -152,11 +186,20 @@ object GitHubReleaseChecker {
         onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        updatesDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
+        val safeName = sanitizeApkFileName(fileName)
+        updatesDir.listFiles()?.forEach { old ->
+            if (!old.name.equals(safeName, ignoreCase = true) &&
+                !old.name.equals("$safeName.part", ignoreCase = true)
+            ) {
+                runCatching { old.delete() }
+            }
+        }
 
-        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .ifBlank { "MusicStreamPro-update.apk" }
         val targetFile = File(updatesDir, safeName)
+        val partFile = File(updatesDir, "$safeName.part")
+        if (partFile.exists()) {
+            runCatching { partFile.delete() }
+        }
 
         var downloadedBytes = 0L
         var totalBytes = expectedBytes.coerceAtLeast(0L)
@@ -198,7 +241,7 @@ object GitHubReleaseChecker {
                     }
 
                     body.byteStream().use { input ->
-                        FileOutputStream(targetFile, append).use { output ->
+                        FileOutputStream(partFile, append).use { output ->
                             val buffer = ByteArray(32 * 1024)
                             while (true) {
                                 val read = input.read(buffer)
@@ -221,6 +264,8 @@ object GitHubReleaseChecker {
                     }
                 }
                 if (totalBytes <= 0L || downloadedBytes >= totalBytes) {
+                    if (targetFile.exists()) runCatching { targetFile.delete() }
+                    check(partFile.renameTo(targetFile)) { "Failed to finalize downloaded APK" }
                     onProgress(100, downloadedBytes, maxOf(totalBytes, downloadedBytes))
                     return@withContext targetFile
                 }

@@ -413,6 +413,7 @@ fun AudioEngineDspScreen(
     onEnterTvMode: () -> Unit = {},
     onCheckUpdates: () -> Unit = {},
     onDownloadUpdate: () -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
     onOpenReleaseUrl: (String) -> Unit = {},
     discordConnectionState: DiscordConnectionState = DiscordConnectionState.Disconnected,
     onConnectDiscord: (String, String?) -> Unit = { _, _ -> },
@@ -1577,25 +1578,55 @@ fun AudioEngineDspScreen(
                 )
             }
 
-            if (releaseCheckState.isUpdateAvailable && releaseCheckState.apkDownloadUrl != null) {
-                Button(
-                    onClick = onDownloadUpdate,
-                    enabled = !releaseCheckState.isDownloading,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("download_install_apk_button"),
+            if ((releaseCheckState.isUpdateAvailable && releaseCheckState.apkDownloadUrl != null) ||
+                releaseCheckState.downloadedApkPath != null ||
+                releaseCheckState.isDownloading
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (releaseCheckState.isDownloading) {
-                            "Downloading ${releaseCheckState.downloadProgress}%…"
-                        } else {
-                            "Download & Install ${releaseCheckState.latestTag ?: "Update"}"
-                        },
-                        maxLines = 1,
-                    )
+                    if (releaseCheckState.apkDownloadUrl != null || releaseCheckState.isDownloading) {
+                        OutlinedButton(
+                            onClick = onDownloadUpdate,
+                            enabled = !releaseCheckState.isDownloading && releaseCheckState.apkDownloadUrl != null,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("download_apk_button"),
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                when {
+                                    releaseCheckState.isDownloading -> "${releaseCheckState.downloadProgress}%"
+                                    releaseCheckState.downloadedApkPath != null -> "Re-download"
+                                    else -> "Download"
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = onInstallUpdate,
+                        enabled = releaseCheckState.downloadedApkPath != null && !releaseCheckState.isDownloading,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("install_apk_button"),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdateAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Install",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
