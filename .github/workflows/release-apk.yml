@@ -36,11 +36,16 @@ jobs:
         run: |
           if [ -n "$ANDROID_DEBUG_KEYSTORE_BASE64" ]; then
             echo "Using ANDROID_DEBUG_KEYSTORE_BASE64 secret for signing"
-            printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > debug.keystore
-          elif [ -f debug.keystore.base64 ]; then
+            if ! printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > debug.keystore 2>/dev/null; then
+              echo "::warning::ANDROID_DEBUG_KEYSTORE_BASE64 secret is not valid base64 — falling back to repository debug.keystore.base64"
+              rm -f debug.keystore
+            fi
+          fi
+          if [ ! -s debug.keystore ] && [ -f debug.keystore.base64 ]; then
             echo "Using repository debug.keystore.base64 for consistent signing"
             tr -d ' \t\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-          else
+          fi
+          if [ ! -s debug.keystore ]; then
             echo "::warning::No ANDROID_DEBUG_KEYSTORE_BASE64 secret or debug.keystore.base64 found — generating temporary keystore (in-app updates across releases require a consistent keystore!)"
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -52,7 +57,7 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256|SHA1|Alias" || true
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>&1 | grep -E "Alias name|SHA1:|SHA256:" || true
 
       - name: Configure Firebase secrets
         env:
@@ -60,12 +65,22 @@ jobs:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "Writing app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret"
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d ' \t\r\n' | base64 -d > app/google-services.json
+            FIRST_CHAR="$(printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | sed -e 's/^[[:space:]]*//' | cut -c1)"
+            if [ "$FIRST_CHAR" = "{" ]; then
+              echo "Writing app/google-services.json from raw JSON secret"
+              printf '%s\n' "$GOOGLE_SERVICES_JSON_BASE64" > app/google-services.json
+            else
+              echo "Decoding app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret"
+              if ! printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d ' \t\r\n' | base64 -d > app/google-services.json 2>/dev/null; then
+                echo "::warning::GOOGLE_SERVICES_JSON_BASE64 is not valid base64 — skipping google-services.json"
+                rm -f app/google-services.json
+              fi
+            fi
           fi
-          if [ -n "$FIREBASE_API_KEY" ]; then
+          CLEAN_KEY="$(printf '%s' "$FIREBASE_API_KEY" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^FIREBASE_API_KEY=//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+          if [ -n "$CLEAN_KEY" ]; then
             echo "Configuring .env with FIREBASE_API_KEY secret"
-            printf 'FIREBASE_API_KEY=%s\n' "$FIREBASE_API_KEY" > .env
+            printf 'FIREBASE_API_KEY=%s\n' "$CLEAN_KEY" > .env
           elif [ ! -f app/google-services.json ]; then
             echo "::warning::Neither FIREBASE_API_KEY nor GOOGLE_SERVICES_JSON_BASE64 GitHub Secret is set — Google Sign-In & Cloud Sync will show 'Firebase API key missing'."
           fi
@@ -75,7 +90,7 @@ jobs:
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Determine tag and rename APK
         id: meta
