@@ -361,4 +361,15 @@
 
     <!-- Startup Splash Screen -->
     <string name="splash_created_by">created by skhs4923s</string>
+
+    <!-- App Update Notification & Dialog -->
+    <string name="update_notification_channel_name">App Updates</string>
+    <string name="update_notification_channel_desc">Alerts when a new version of Music Stream Pro is available</string>
+    <string name="update_notification_title">Update available: %1$s</string>
+    <string name="update_notification_body">Tap to download and install the latest version of Music Stream Pro.</string>
+    <string name="update_dialog_title">Update available</string>
+    <string name="update_dialog_later">Later</string>
+    <string name="update_dialog_download">Download</string>
+    <string name="update_dialog_install">Install</string>
+    <string name="update_dialog_github">GitHub</string>
 </resources>

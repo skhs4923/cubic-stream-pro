@@ -28,6 +28,7 @@ import com.example.playback.PlaybackUiState
 import com.example.playback.YouTubeIFrameFallbackBridge
 import com.cubicmusic.innertube.SearchFilter
 import com.example.system.GitHubReleaseChecker
+import com.example.system.InstallLaunchResult
 import com.example.system.ReleaseCheckState
 import com.example.ui.components.BulkLikeProgress
 import com.example.ui.theme.ThemeSettings
@@ -1533,13 +1534,20 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun checkForAppUpdates() {
+    fun checkForAppUpdates(silentOnFailure: Boolean = false) {
         if (_releaseCheckState.value.isChecking || _releaseCheckState.value.isDownloading) return
         viewModelScope.launch {
-            _releaseCheckState.update {
-                it.copy(isChecking = true, statusMessage = "Checking GitHub Releases…")
+            val previous = _releaseCheckState.value
+            if (!silentOnFailure) {
+                _releaseCheckState.update {
+                    it.copy(isChecking = true, statusMessage = "Checking GitHub Releases…")
+                }
             }
             val result = GitHubReleaseChecker.checkLatestRelease()
+            if (silentOnFailure && result.latestTag == null) {
+                _releaseCheckState.value = previous
+                return@launch
+            }
             val cached = GitHubReleaseChecker.findCachedApk(
                 context = app,
                 expectedFileName = result.apkFileName,
@@ -1635,18 +1643,34 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
             }
             return
         }
-        val launched = runCatching {
-            GitHubReleaseChecker.installApk(context.applicationContext, file)
-        }.getOrDefault(false)
-        _releaseCheckState.update {
-            it.copy(
-                downloadedApkPath = file.absolutePath,
-                statusMessage = if (launched) {
-                    "Installer opened for ${file.name}"
-                } else {
-                    "Allow 'Install unknown apps', then tap Install again"
-                },
-            )
+        when (val result = GitHubReleaseChecker.installApk(context, file)) {
+            InstallLaunchResult.Launched -> {
+                _releaseCheckState.update {
+                    it.copy(
+                        downloadedApkPath = file.absolutePath,
+                        statusMessage = "Installer opened for ${file.name}",
+                    )
+                }
+            }
+            InstallLaunchResult.PermissionRequired -> {
+                _releaseCheckState.update {
+                    it.copy(
+                        downloadedApkPath = file.absolutePath,
+                        statusMessage = "Allow 'Install unknown apps', then tap Install again",
+                    )
+                }
+            }
+            is InstallLaunchResult.Error -> {
+                if (result.deleteFile) {
+                    runCatching { file.delete() }
+                }
+                _releaseCheckState.update {
+                    it.copy(
+                        downloadedApkPath = if (result.deleteFile) null else file.absolutePath,
+                        statusMessage = result.message,
+                    )
+                }
+            }
         }
     }
 

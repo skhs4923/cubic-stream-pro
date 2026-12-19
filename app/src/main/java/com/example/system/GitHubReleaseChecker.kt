@@ -1,13 +1,25 @@
 package com.example.system
 
+import android.Manifest
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.cubicmusic.innertube.Ipv4FirstDns
 import com.example.BuildConfig
+import com.example.CubicMusicApplication
+import com.example.MainActivity
+import com.example.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -15,7 +27,9 @@ import okhttp3.Request
 import org.json.JSONObject
 import timber.log.Timber
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class ReleaseCheckState(
@@ -39,11 +53,20 @@ data class ReleaseCheckState(
     }
 }
 
+sealed class InstallLaunchResult {
+    data object Launched : InstallLaunchResult()
+    data object PermissionRequired : InstallLaunchResult()
+    data class Error(val message: String, val deleteFile: Boolean = false) : InstallLaunchResult()
+}
+
 /**
  * Checks GitHub Releases for `skhs4923/cubic-stream-pro`, downloads `.apk` release assets
- * inside the app, and launches the Android package installer via [FileProvider].
+ * inside the app, validates integrity/signatures, and launches the Android package installer.
  */
 object GitHubReleaseChecker {
+
+    const val EXTRA_OPEN_UPDATE_DIALOG = "com.example.extra.OPEN_UPDATE_DIALOG"
+    private const val UPDATE_NOTIFICATION_ID = 4923
 
     private const val LATEST_RELEASE_API =
         "https://api.github.com/repos/skhs4923/cubic-stream-pro/releases/latest"
@@ -278,35 +301,198 @@ object GitHubReleaseChecker {
     }
 
     /**
-     * Launches Android's system package installer for [apkFile].
-     * Returns `false` if the user still needs to grant "Install unknown apps" permission first.
+     * Validates the downloaded APK and launches Android's system package installer.
      */
-    fun installApk(context: Context, apkFile: File): Boolean {
+    fun installApk(context: Context, apkFile: File): InstallLaunchResult {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
-            val settingsIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}"),
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return try {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).apply {
+                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(settingsIntent)
+                InstallLaunchResult.PermissionRequired
+            } catch (t: Throwable) {
+                Timber.w(t, "Failed to open unknown app sources settings")
+                InstallLaunchResult.Error("Enable 'Install unknown apps' in Android Settings for Music Stream Pro")
             }
-            context.startActivity(settingsIntent)
-            return false
         }
 
-        val apkUri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile,
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        validateApkForInstall(context, apkFile)?.let { return it }
+
+        return try {
+            val apkUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile,
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                clipData = ClipData.newRawUri("apk_update", apkUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            if (installIntent.resolveActivity(context.packageManager) == null) {
+                return InstallLaunchResult.Error("No Android package installer available on this device")
+            }
+            context.startActivity(installIntent)
+            InstallLaunchResult.Launched
+        } catch (t: Throwable) {
+            Timber.e(t, "Failed to launch APK installer for %s", apkFile.absolutePath)
+            InstallLaunchResult.Error("Couldn't open installer: ${t.localizedMessage ?: t::class.simpleName}")
         }
-        context.startActivity(installIntent)
-        return true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun validateApkForInstall(context: Context, apkFile: File): InstallLaunchResult.Error? {
+        if (!apkFile.isFile || apkFile.length() < 100_000L) {
+            return InstallLaunchResult.Error(
+                message = "Downloaded APK is incomplete — tap Re-download",
+                deleteFile = true,
+            )
+        }
+        val hasZipMagic = runCatching {
+            FileInputStream(apkFile).use { input ->
+                val header = ByteArray(4)
+                val read = input.read(header)
+                read == 4 &&
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
+            }
+        }.getOrDefault(false)
+        if (!hasZipMagic) {
+            return InstallLaunchResult.Error(
+                message = "Downloaded file isn't a valid APK — tap Re-download",
+                deleteFile = true,
+            )
+        }
+
+        val pm = context.packageManager
+        val sigFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+
+        val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, sigFlag)
+            ?: return InstallLaunchResult.Error(
+                message = "Downloaded APK is corrupted — tap Re-download",
+                deleteFile = true,
+            )
+
+        if (archiveInfo.packageName != context.packageName) {
+            return InstallLaunchResult.Error(
+                message = "Wrong APK package (${archiveInfo.packageName}) — expected ${context.packageName}",
+                deleteFile = true,
+            )
+        }
+
+        val installedInfo = runCatching { pm.getPackageInfo(context.packageName, sigFlag) }.getOrNull()
+        if (installedInfo != null) {
+            val installedCode = getVersionCodeCompat(installedInfo)
+            val archiveCode = getVersionCodeCompat(archiveInfo)
+            if (archiveCode < installedCode) {
+                return InstallLaunchResult.Error(
+                    message = "APK version code ($archiveCode) is older than installed ($installedCode)",
+                )
+            }
+            val installedSigs = extractSigningDigests(installedInfo)
+            val archiveSigs = extractSigningDigests(archiveInfo)
+            if (installedSigs.isNotEmpty() && archiveSigs.isNotEmpty() &&
+                installedSigs.intersect(archiveSigs).isEmpty()
+            ) {
+                return InstallLaunchResult.Error(
+                    message = "Signing key mismatch — uninstall the current app once or publish the release with the same keystore.",
+                )
+            }
+        }
+        return null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getVersionCodeCompat(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+
+    @Suppress("DEPRECATION")
+    private fun extractSigningDigests(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            info.signatures
+        }.orEmpty()
+
+        return signatures.mapNotNull { sig ->
+            runCatching {
+                MessageDigest.getInstance("SHA-256")
+                    .digest(sig.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }.toSet()
+    }
+
+    /**
+     * Posts a system notification when a newer GitHub Release is available.
+     * Silently skips if notification permission has not been granted on Android 13+.
+     */
+    fun postUpdateNotification(context: Context, state: ReleaseCheckState) {
+        val tag = state.latestTag ?: return
+        if (!state.isUpdateAvailable) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_UPDATE_DIALOG, true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            UPDATE_NOTIFICATION_ID,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CubicMusicApplication.UPDATES_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_widget_brand_mark)
+            .setContentTitle(context.getString(R.string.update_notification_title, tag))
+            .setContentText(context.getString(R.string.update_notification_body))
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    buildString {
+                        append(context.getString(R.string.update_notification_body))
+                        state.releaseNotes?.takeIf { it.isNotBlank() }?.let {
+                            append("\n\n")
+                            append(it.take(180))
+                        }
+                    },
+                ),
+            )
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, notification)
+        }.onFailure {
+            Timber.w(it, "Failed to post update notification")
+        }
     }
 
     private fun checkLatestViaWebRedirect(installed: String): ReleaseCheckState? {

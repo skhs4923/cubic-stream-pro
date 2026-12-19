@@ -111,9 +111,11 @@ import com.example.ui.components.LanguageOnboardingDialog
 import com.example.ui.components.SpotifyBottomNavBar
 import com.example.ui.components.SpotifyNavDestination
 import com.example.ui.components.StartupSplashScreen
+import com.example.system.GitHubReleaseChecker
 import com.example.ui.components.ThemeSelectorDialog
 import com.example.ui.components.TrackOptionsBottomSheet
 import com.example.ui.components.TrackOptionsRequest
+import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.AudioEngineDspScreen
 import com.example.ui.screens.CubicDetailScreen
 import com.example.ui.screens.CubicRewindOverlay
@@ -153,6 +155,7 @@ class MainActivity : ComponentActivity() {
     private val discoverViewModel: DiscoverViewModel by viewModels()
     private val extensionsViewModel: ExtensionsViewModel by viewModels()
     private val _pendingWidgetCommand = MutableStateFlow<WidgetLaunchCommand?>(null)
+    private val _openUpdateDialogFromNotification = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -197,6 +200,8 @@ class MainActivity : ComponentActivity() {
                         activeArtworkPalette = activeArtworkPalette,
                         pendingWidgetCommandFlow = _pendingWidgetCommand.asStateFlow(),
                         onWidgetCommandConsumed = { _pendingWidgetCommand.value = null },
+                        openUpdateDialogFromNotificationFlow = _openUpdateDialogFromNotification.asStateFlow(),
+                        onUpdateDialogNotificationConsumed = { _openUpdateDialogFromNotification.value = false },
                         isSplashVisible = showStartupSplash,
                     )
                     StartupSplashScreen(visible = showStartupSplash)
@@ -225,6 +230,10 @@ class MainActivity : ComponentActivity() {
         WidgetStyleAndTiles.parseLaunchCommand(intent)?.let { cmd ->
             _pendingWidgetCommand.value = cmd
         }
+        if (intent?.getBooleanExtra(GitHubReleaseChecker.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
+            _openUpdateDialogFromNotification.value = true
+            intent.removeExtra(GitHubReleaseChecker.EXTRA_OPEN_UPDATE_DIALOG)
+        }
     }
 }
 
@@ -236,6 +245,8 @@ private fun CubicMusicRoot(
     activeArtworkPalette: ArtworkPaletteColors?,
     pendingWidgetCommandFlow: StateFlow<WidgetLaunchCommand?>,
     onWidgetCommandConsumed: () -> Unit,
+    openUpdateDialogFromNotificationFlow: StateFlow<Boolean>,
+    onUpdateDialogNotificationConsumed: () -> Unit,
     isSplashVisible: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -466,6 +477,11 @@ private fun CubicMusicRoot(
         contract = ActivityResultContracts.RequestPermission(),
     ) { /* User decision recorded; foreground notification will render when granted */ }
 
+    var updateDialogVisible by rememberSaveable { mutableStateOf(false) }
+    var postedUpdateNotificationTag by rememberSaveable { mutableStateOf<String?>(null) }
+    var shownUpdateDialogTag by rememberSaveable { mutableStateOf<String?>(null) }
+    val openUpdateFromNotif by openUpdateDialogFromNotificationFlow.collectAsStateWithLifecycle()
+
     LaunchedEffect(Unit) {
         val granted = ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
         viewModel.onPermissionStatusChanged(granted)
@@ -476,6 +492,34 @@ private fun CubicMusicRoot(
             ) != PackageManager.PERMISSION_GRANTED
         ) {
             postNotificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        viewModel.checkForAppUpdates(silentOnFailure = true)
+    }
+
+    LaunchedEffect(
+        isSplashVisible,
+        releaseCheckState.isUpdateAvailable,
+        releaseCheckState.latestTag,
+        discoverState.showLanguageOnboarding,
+        openUpdateFromNotif,
+    ) {
+        if (isSplashVisible) return@LaunchedEffect
+        val tag = releaseCheckState.latestTag
+        if (releaseCheckState.isUpdateAvailable && !tag.isNullOrBlank()) {
+            if (postedUpdateNotificationTag != tag) {
+                postedUpdateNotificationTag = tag
+                GitHubReleaseChecker.postUpdateNotification(context, releaseCheckState)
+            }
+            if (!discoverState.showLanguageOnboarding &&
+                (shownUpdateDialogTag != tag || openUpdateFromNotif)
+            ) {
+                shownUpdateDialogTag = tag
+                updateDialogVisible = true
+                if (openUpdateFromNotif) onUpdateDialogNotificationConsumed()
+            }
+        } else if (openUpdateFromNotif) {
+            onUpdateDialogNotificationConsumed()
+            settingsOverlayVisible = true
         }
     }
 
@@ -1454,6 +1498,20 @@ private fun CubicMusicRoot(
             initialSelected = discoverState.preferredLanguages,
             onConfirm = discoverViewModel::savePreferredLanguages,
             onSkip = discoverViewModel::skipLanguageOnboarding,
+        )
+
+        // Update available prompt (shown after splash exits when a newer GitHub Release exists)
+        UpdateAvailableDialog(
+            visible = !isSplashVisible && updateDialogVisible,
+            releaseCheckState = releaseCheckState,
+            onDismiss = { updateDialogVisible = false },
+            onDownload = { viewModel.downloadUpdate(context) },
+            onInstall = { viewModel.installDownloadedUpdate(context) },
+            onOpenGitHub = { url ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            },
         )
 
         if (profileDialogVisible) {

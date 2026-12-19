@@ -175,13 +175,23 @@ class CubicMusicApplication : Application() {
                 description = getString(R.string.download_notification_channel_desc)
                 setShowBadge(false)
             }
+            val updatesChannel = NotificationChannel(
+                UPDATES_CHANNEL_ID,
+                getString(R.string.update_notification_channel_name),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = getString(R.string.update_notification_channel_desc)
+                setShowBadge(true)
+            }
             manager.createNotificationChannel(playbackChannel)
             manager.createNotificationChannel(downloadChannel)
+            manager.createNotificationChannel(updatesChannel)
         }
     }
 
     companion object {
         const val PLAYBACK_CHANNEL_ID = "cubic_music_playback"
         const val DOWNLOAD_CHANNEL_ID = "cubic_music_downloads"
+        const val UPDATES_CHANNEL_ID = "cubic_music_updates"
     }
 }
