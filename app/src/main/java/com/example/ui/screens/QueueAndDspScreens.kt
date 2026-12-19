@@ -84,9 +84,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cubicmusic.extensions.discord.DiscordConnectionState
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AudioTrack
 import com.example.data.cloud.CloudSyncState
@@ -1676,6 +1678,23 @@ fun AudioEngineDspScreen(
                 }
             }
         }
+
+        Text(
+            text = stringResource(
+                R.string.current_app_version_format,
+                BuildConfig.VERSION_NAME,
+                BuildConfig.VERSION_CODE,
+            ),
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFeatureSettings = "tnum",
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp, bottom = 4.dp)
+                .testTag("current_app_version_text"),
+        )
     }
 }
 

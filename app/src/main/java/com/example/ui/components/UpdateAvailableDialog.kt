@@ -34,6 +34,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.system.ReleaseCheckState
 import com.example.ui.theme.SpotifyGreen
@@ -88,7 +89,7 @@ fun UpdateAvailableDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Installed v${releaseCheckState.currentVersion} → $tag",
+                    text = "Installed v${releaseCheckState.currentVersion} (code ${BuildConfig.VERSION_CODE}) → $tag",
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontFeatureSettings = "tnum",
                     ),

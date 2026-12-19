@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.cubicmusic.v7k2mp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.0.3"
+    versionCode = 6
+    versionName = "1.0.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
