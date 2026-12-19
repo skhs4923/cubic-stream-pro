@@ -61,7 +61,8 @@ jobs:
 
       - name: Configure Firebase secrets
         env:
-          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_API_KEY_SECRET: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_API_KEY_VAR: ${{ vars.FIREBASE_API_KEY }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
@@ -77,17 +78,27 @@ jobs:
               fi
             fi
           fi
-          CLEAN_KEY="$(printf '%s' "$FIREBASE_API_KEY" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^FIREBASE_API_KEY=//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
-          if [ -n "$CLEAN_KEY" ]; then
-            echo "Configuring .env with FIREBASE_API_KEY secret"
-            printf 'FIREBASE_API_KEY=%s\n' "$CLEAN_KEY" > .env
-          elif [ ! -f app/google-services.json ]; then
-            echo "::warning::Neither FIREBASE_API_KEY nor GOOGLE_SERVICES_JSON_BASE64 GitHub Secret is set — Google Sign-In & Cloud Sync will show 'Firebase API key missing'."
+          GS_VALID=false
+          if [ -f app/google-services.json ]; then
+            if python3 -c "import json; d=json.load(open('app/google-services.json')); assert d.get('project_info')" 2>/dev/null; then
+              GS_VALID=true
+            else
+              echo "::warning::app/google-services.json is not valid Firebase JSON — removing it"
+              rm -f app/google-services.json
+            fi
           fi
+          RAW_KEY="${FIREBASE_API_KEY_SECRET:-$FIREBASE_API_KEY_VAR}"
+          CLEAN_KEY="$(printf '%s' "$RAW_KEY" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^FIREBASE_API_KEY=//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+          if [ -n "$CLEAN_KEY" ]; then
+            echo "Configuring .env with FIREBASE_API_KEY (length=${#CLEAN_KEY})"
+            printf 'FIREBASE_API_KEY=%s\n' "$CLEAN_KEY" > .env
+            echo "FIREBASE_API_KEY=$CLEAN_KEY" >> "$GITHUB_ENV"
+          elif [ "$GS_VALID" != "true" ]; then
+            echo "::warning::Neither FIREBASE_API_KEY nor valid GOOGLE_SERVICES_JSON_BASE64 is configured in GitHub Secrets/Variables."
+          fi
+          echo "Diagnostics: google_services_json_valid=$GS_VALID, firebase_api_key_set=$([ -n "$CLEAN_KEY" ] && echo true || echo false), firebase_api_key_len=${#CLEAN_KEY}"
 
       - name: Build Debug APK
-        env:
-          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
         run: |
           chmod +x ./gradlew
           ./gradlew :app:assembleDebug --no-daemon --stacktrace

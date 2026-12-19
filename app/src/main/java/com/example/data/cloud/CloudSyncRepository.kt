@@ -185,6 +185,50 @@ class CloudSyncRepository(
         }
     }
 
+    fun saveFirebaseApiKeyAndReinitialize(rawKey: String): Boolean {
+        val saved = CloudFirebaseBootstrap.saveRuntimeApiKey(context, rawKey)
+        if (saved == null) {
+            _state.update {
+                it.copy(
+                    status = CloudSyncStatus.NOT_CONFIGURED,
+                    isConfigured = false,
+                    errorMessage = "Please enter a valid Firebase Web API key for project ${CloudFirebaseBootstrap.PROJECT_ID}.",
+                    lastErrorTimestampMs = System.currentTimeMillis(),
+                )
+            }
+            return false
+        }
+        val initialized = CloudFirebaseBootstrap.initialize(context)
+        if (initialized == null) {
+            _state.update {
+                it.copy(
+                    status = CloudSyncStatus.NOT_CONFIGURED,
+                    isConfigured = false,
+                    errorMessage = CloudFirebaseBootstrap.lastInitFailureReason
+                        ?: "Failed to initialize Firebase with the provided API key.",
+                    lastErrorTimestampMs = System.currentTimeMillis(),
+                )
+            }
+            return false
+        }
+        handles = initialized
+        initialized.auth.addAuthStateListener(authStateListener)
+        val existingUser = initialized.auth.currentUser
+        if (existingUser != null) {
+            onUserAuthenticated(existingUser)
+        } else {
+            _state.update {
+                it.copy(
+                    status = CloudSyncStatus.SIGNED_OUT,
+                    isConfigured = true,
+                    errorMessage = null,
+                    statusMessage = "API key saved — tap Sign in with Google",
+                )
+            }
+        }
+        return true
+    }
+
     suspend fun signInWithGoogle(activityContext: Context) {
         val h = handles ?: CloudFirebaseBootstrap.initialize(activityContext)?.also { initialized ->
             handles = initialized

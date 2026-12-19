@@ -100,16 +100,42 @@ object CloudFirebaseBootstrap {
             if (resId != 0) context.getString(resId) else null
         }.getOrNull()
 
+    private const val RUNTIME_CONFIG_PREFS = "cloud_firebase_config_prefs"
+    private const val KEY_RUNTIME_API_KEY = "firebase_web_api_key_override"
+
+    private fun readRuntimeApiKey(context: Context): String? =
+        runCatching {
+            context.getSharedPreferences(RUNTIME_CONFIG_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_RUNTIME_API_KEY, null)
+        }.getOrNull()
+
+    fun saveRuntimeApiKey(context: Context, rawKey: String): String? {
+        val cleaned = rawKey.trim()
+            .removePrefix("FIREBASE_API_KEY=")
+            .trim('"', '\'', ' ')
+        val valid = selectValidApiKey(cleaned) ?: return null
+        context.applicationContext
+            .getSharedPreferences(RUNTIME_CONFIG_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RUNTIME_API_KEY, valid)
+            .apply()
+        cachedHandles = null
+        lastInitFailureReason = null
+        return valid
+    }
+
     fun resolveConfiguredApiKey(context: Context): String? {
         val fromSecretsPlugin = BuildConfig.FIREBASE_API_KEY
         val fromProcessEnv = BuildConfig.FIREBASE_API_KEY_ENV
         val fromFirebaseWebApiKeyRes = readStringResourceOrNull(context, "firebase_web_api_key")
         val fromGoogleServicesRes = readStringResourceOrNull(context, "google_api_key")
+        val fromRuntimePrefs = readRuntimeApiKey(context)
         return selectValidApiKey(
             fromSecretsPlugin,
             fromProcessEnv,
             fromFirebaseWebApiKeyRes,
             fromGoogleServicesRes,
+            fromRuntimePrefs,
         )
     }
 

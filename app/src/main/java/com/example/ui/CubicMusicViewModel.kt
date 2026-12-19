@@ -129,6 +129,9 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
         cloudSync.clearErrorMessage()
     }
 
+    fun saveFirebaseApiKey(rawKey: String): Boolean =
+        cloudSync.saveFirebaseApiKeyAndReinitialize(rawKey)
+
     private val _libraryState = MutableStateFlow(LocalLibraryUiState())
     val libraryState: StateFlow<LocalLibraryUiState> = _libraryState.asStateFlow()
 

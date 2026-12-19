@@ -716,8 +716,10 @@ fun ProfileSignInDialog(
     onCloudSyncNow: () -> Unit = {},
     onSaveProfileName: (String?) -> Unit,
     onOpenSettingsTab: () -> Unit,
+    onSaveFirebaseApiKey: (String) -> Unit = {},
 ) {
     var draftName by remember(currentName) { mutableStateOf(currentName.orEmpty()) }
+    var draftApiKey by remember { mutableStateOf("") }
     val statusBadgeText = when (cloudSyncState.status) {
         CloudSyncStatus.SYNCED -> stringResource(R.string.cloud_sync_status_live)
         CloudSyncStatus.SYNCING -> stringResource(R.string.cloud_sync_status_syncing)
@@ -838,6 +840,32 @@ fun ProfileSignInDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = com.example.ui.theme.SpotifyTextSecondary,
                             )
+                        }
+
+                        if (!cloudSyncState.isConfigured) {
+                            OutlinedTextField(
+                                value = draftApiKey,
+                                onValueChange = { draftApiKey = it },
+                                label = { Text("Firebase Web API Key") },
+                                placeholder = { Text("AIza...") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_dialog_firebase_api_key_input"),
+                            )
+                            Button(
+                                onClick = { onSaveFirebaseApiKey(draftApiKey) },
+                                enabled = draftApiKey.isNotBlank(),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = com.example.ui.theme.SpotifyGreen,
+                                    contentColor = Color.Black,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_dialog_save_api_key_button"),
+                            ) {
+                                Text("Save API Key & Enable Sign-In", fontWeight = FontWeight.Bold)
+                            }
                         }
 
                         if (cloudSyncState.isSignedIn) {

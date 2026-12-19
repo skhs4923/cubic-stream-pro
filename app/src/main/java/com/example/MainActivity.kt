@@ -1523,6 +1523,7 @@ private fun CubicMusicRoot(
                 onGoogleBrowserSignIn = { viewModel.signInWithGoogleBrowser(context) },
                 onCloudSignOut = { viewModel.signOutCloud(context) },
                 onCloudSyncNow = viewModel::syncCloudNow,
+                onSaveFirebaseApiKey = { viewModel.saveFirebaseApiKey(it) },
                 onSaveProfileName = { name ->
                     userDisplayName = name
                     if (name.isNullOrBlank()) {
