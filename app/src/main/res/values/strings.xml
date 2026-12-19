@@ -358,4 +358,7 @@
     <string name="cloud_sync_status_signing_in">Signing in…</string>
     <string name="cloud_sync_status_signed_out">Not signed in</string>
     <string name="cloud_sync_status_setup">Setup required</string>
+
+    <!-- Startup Splash Screen -->
+    <string name="splash_created_by">created by skhs4923s</string>
 </resources>

@@ -88,6 +88,7 @@ import com.example.ui.resolveBackNavigation
 import com.example.widget.CubicMusicWidgetProvider
 import com.example.widget.WidgetLaunchCommand
 import com.example.widget.WidgetStyleAndTiles
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -109,6 +110,7 @@ import com.example.ui.components.SleepTimerOverlaySheet
 import com.example.ui.components.LanguageOnboardingDialog
 import com.example.ui.components.SpotifyBottomNavBar
 import com.example.ui.components.SpotifyNavDestination
+import com.example.ui.components.StartupSplashScreen
 import com.example.ui.components.ThemeSelectorDialog
 import com.example.ui.components.TrackOptionsBottomSheet
 import com.example.ui.components.TrackOptionsRequest
@@ -179,14 +181,26 @@ class MainActivity : ComponentActivity() {
                     null
                 },
             ) {
-                CubicMusicRoot(
-                    viewModel = viewModel,
-                    discoverViewModel = discoverViewModel,
-                    extensionsViewModel = extensionsViewModel,
-                    activeArtworkPalette = activeArtworkPalette,
-                    pendingWidgetCommandFlow = _pendingWidgetCommand.asStateFlow(),
-                    onWidgetCommandConsumed = { _pendingWidgetCommand.value = null },
-                )
+                var showStartupSplash by rememberSaveable { mutableStateOf(true) }
+                LaunchedEffect(Unit) {
+                    if (showStartupSplash) {
+                        delay(1600L)
+                        showStartupSplash = false
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    CubicMusicRoot(
+                        viewModel = viewModel,
+                        discoverViewModel = discoverViewModel,
+                        extensionsViewModel = extensionsViewModel,
+                        activeArtworkPalette = activeArtworkPalette,
+                        pendingWidgetCommandFlow = _pendingWidgetCommand.asStateFlow(),
+                        onWidgetCommandConsumed = { _pendingWidgetCommand.value = null },
+                        isSplashVisible = showStartupSplash,
+                    )
+                    StartupSplashScreen(visible = showStartupSplash)
+                }
             }
         }
     }
@@ -222,6 +236,7 @@ private fun CubicMusicRoot(
     activeArtworkPalette: ArtworkPaletteColors?,
     pendingWidgetCommandFlow: StateFlow<WidgetLaunchCommand?>,
     onWidgetCommandConsumed: () -> Unit,
+    isSplashVisible: Boolean = false,
 ) {
     val context = LocalContext.current
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
@@ -1433,9 +1448,9 @@ private fun CubicMusicRoot(
             onSelectSettings = viewModel::updateThemeSettings,
         )
 
-        // First-launch preferred music language picker (shown once)
+        // First-launch preferred music language picker (shown once after splash exits)
         LanguageOnboardingDialog(
-            visible = discoverState.showLanguageOnboarding,
+            visible = !isSplashVisible && discoverState.showLanguageOnboarding,
             initialSelected = discoverState.preferredLanguages,
             onConfirm = discoverViewModel::savePreferredLanguages,
             onSkip = discoverViewModel::skipLanguageOnboarding,
