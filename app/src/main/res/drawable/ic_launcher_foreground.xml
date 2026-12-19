@@ -1,8 +1,76 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/ic_cubic_music_logo_1795617829539"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <!-- Subtle left and right sonic arcs -->
+    <path
+        android:pathData="M210,360 A360,360 0 0,0 210,664"
+        android:strokeWidth="16"
+        android:strokeAlpha="0.38"
+        android:strokeColor="#34F596"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M814,360 A360,360 0 0,1 814,664"
+        android:strokeWidth="16"
+        android:strokeAlpha="0.38"
+        android:strokeColor="#34F596"
+        android:strokeLineCap="round" />
+    <!-- Isometric rounded prism hexagon -->
+    <path
+        android:pathData="M466,245 Q512,218 558,245 L736,348 Q782,374 782,428 L782,596 Q782,650 736,676 L558,779 Q512,806 466,779 L288,676 Q242,650 242,596 L242,428 Q242,374 288,348 Z"
+        android:strokeWidth="26"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="250"
+                android:startY="220"
+                android:endX="774"
+                android:endY="804"
+                android:type="linear">
+                <item android:color="#163A26" android:offset="0.0" />
+                <item android:color="#091810" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="240"
+                android:startY="220"
+                android:endX="784"
+                android:endY="804"
+                android:type="linear">
+                <item android:color="#4EFFA3" android:offset="0.0" />
+                <item android:color="#1DB954" android:offset="0.55" />
+                <item android:color="#10B981" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crisp glowing Play triangle -->
+    <path
+        android:pathData="M446,356 Q424,344 424,370 L424,578 Q424,604 446,592 L636,488 Q658,474 636,460 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="416"
+                android:startY="344"
+                android:endX="654"
+                android:endY="604"
+                android:type="linear">
+                <item android:color="#E8FFF2" android:offset="0.0" />
+                <item android:color="#34F596" android:offset="0.5" />
+                <item android:color="#1DB954" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Three balanced equalizer bars -->
+    <path
+        android:fillColor="#4EFFA3"
+        android:pathData="M442,642 L442,642 A17,17 0 0,1 459,659 L459,686 A17,17 0 0,1 442,703 L442,703 A17,17 0 0,1 425,686 L425,659 A17,17 0 0,1 442,642 Z" />
+    <path
+        android:fillColor="#34F596"
+        android:pathData="M512,626 L512,626 A17,17 0 0,1 529,643 L529,694 A17,17 0 0,1 512,711 L512,711 A17,17 0 0,1 495,694 L495,643 A17,17 0 0,1 512,626 Z" />
+    <path
+        android:fillColor="#14B8A6"
+        android:pathData="M582,646 L582,646 A17,17 0 0,1 599,663 L599,684 A17,17 0 0,1 582,701 L582,701 A17,17 0 0,1 565,684 L565,663 A17,17 0 0,1 582,646 Z" />
+</vector>

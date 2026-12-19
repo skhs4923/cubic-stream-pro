@@ -517,20 +517,14 @@ fun MusicStreamProTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
+                androidx.compose.foundation.Image(
+                    painter = androidx.compose.ui.res.painterResource(id = R.drawable.ic_music_stream_pro_logo),
+                    contentDescription = stringResource(R.string.app_name),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(com.example.ui.theme.SpotifyGreen),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = androidx.compose.material.icons.Icons.Rounded.MusicNote,
-                        contentDescription = stringResource(R.string.app_name),
-                        tint = Color.Black,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                )
                 Text(
                     text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.titleMedium.copy(
