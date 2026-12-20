@@ -64,7 +64,7 @@ object CloudFirebaseBootstrap {
     const val STORAGE_BUCKET = "tranquil-site-6k4jk.firebasestorage.app"
     const val FIRESTORE_DATABASE_ID = "ai-studio-b8a27c2d-a579-46aa-bc75-ce34b88703a9"
     const val WEB_SERVER_CLIENT_ID =
-        "180554954946-q3k2c26692t1u9d7hn5fm189cbjhb4be.apps.googleusercontent.com"
+        "180554954946-q3k2c26692t1u9d7hn5fmi89cbjhb4be.apps.googleusercontent.com"
 
     internal const val PLACEHOLDER_API_KEY = "MY_FIREBASE_API_KEY"
 

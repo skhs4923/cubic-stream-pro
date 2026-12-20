@@ -416,7 +416,7 @@ class BackNavigationAndAuthTest {
         val provider = CloudAuthManager.buildGoogleOAuthProvider(auth)
         assertEquals("google.com", provider.providerId)
         assertEquals(
-            "180554954946-q3k2c26692t1u9d7hn5fm189cbjhb4be.apps.googleusercontent.com",
+            "180554954946-q3k2c26692t1u9d7hn5fmi89cbjhb4be.apps.googleusercontent.com",
             CloudFirebaseBootstrap.WEB_SERVER_CLIENT_ID,
         )
     }
