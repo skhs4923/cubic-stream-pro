@@ -52,6 +52,8 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          echo "Keystore bytes: $(wc -c < debug.keystore)"
+          keytool -list -keystore debug.keystore -storepass android 2>&1 || true
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>&1 | grep -E "Alias name|SHA1:|SHA256:" || true
 
       - name: Configure Firebase secrets
