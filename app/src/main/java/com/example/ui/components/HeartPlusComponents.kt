@@ -103,7 +103,7 @@ fun HeartPlusActionButton(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    if (isRunning && bulkLikeProgress != null) {
+                    if (isRunning) {
                         LinearProgressIndicator(
                             progress = { bulkLikeProgress.fraction },
                             modifier = Modifier
@@ -143,7 +143,7 @@ fun HeartPlusActionButton(
         )
     }
 
-    if (isRunning && bulkLikeProgress != null) {
+    if (isRunning) {
         Surface(
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
             shape = CircleShape,

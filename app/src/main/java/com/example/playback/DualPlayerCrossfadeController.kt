@@ -265,8 +265,8 @@ class DualPlayerCrossfadeController(
                 }
             }
             syncStateFromActiveDeck()
-            val newId = mediaItem?.mediaId
-            if (newId != null && newId != lastConfirmedMediaId) {
+            val newId = mediaItem.mediaId
+            if (newId != lastConfirmedMediaId) {
                 currentTrackOrNull()?.let(onTrackStartedPlaying)
             }
             lastConfirmedMediaId = newId
@@ -646,7 +646,7 @@ class DualPlayerCrossfadeController(
             val resolvedTrack = if (offlineUri != null && offlineUri != track.uri) {
                 track.copy(uri = offlineUri, resolvedClientName = "LOCAL_DOWNLOAD")
             } else if (needsRemoteResolve) {
-                streamRecoveryResolver?.invoke(track, emptySet(), null)
+                streamRecoveryResolver.invoke(track, emptySet(), null)
             } else {
                 null
             } ?: return@launch
@@ -731,7 +731,7 @@ class DualPlayerCrossfadeController(
             val resolvedTrack = if (offlineUri != null && offlineUri != nextTrack.uri) {
                 nextTrack.copy(uri = offlineUri, resolvedClientName = "LOCAL_DOWNLOAD")
             } else if (needsRemoteResolve) {
-                streamRecoveryResolver?.invoke(nextTrack, emptySet(), null)
+                streamRecoveryResolver.invoke(nextTrack, emptySet(), null)
             } else {
                 null
             }
@@ -966,7 +966,7 @@ class DualPlayerCrossfadeController(
             if (offlineUri != null) {
                 resolvedTrack = targetTrack.copy(uri = offlineUri, resolvedClientName = "LOCAL_DOWNLOAD")
             } else if (needsRemoteResolve) {
-                val fresh = streamRecoveryResolver?.invoke(targetTrack, emptySet(), null)
+                val fresh = streamRecoveryResolver.invoke(targetTrack, emptySet(), null)
                 if (fresh != null) {
                     resolvedTrack = fresh
                 }
@@ -1417,7 +1417,7 @@ class DualPlayerCrossfadeController(
             streamRecoveryResolver != null
 
         val tryYouTubeIFrameFallback: () -> Boolean = {
-            if (isRemoteTrack && !storageSettings.offlineModeEnabled && failingTrack != null) {
+            if (isRemoteTrack && !storageSettings.offlineModeEnabled) {
                 val fallbackVideoId = extractFallbackYouTubeVideoId(failingTrack)
                 if (fallbackVideoId != null && currentIdx in queueTracks.indices) {
                     Timber.i(

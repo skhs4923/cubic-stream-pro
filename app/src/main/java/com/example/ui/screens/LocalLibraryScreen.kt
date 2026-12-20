@@ -1193,8 +1193,8 @@ fun LocalLibraryScreen(
                     val matchedSong = songsById[corrupt.mediaId]
                     val titleText = matchedSong?.title?.takeIf { it.isNotBlank() } ?: corrupt.mediaId
                     val subtitleText = buildString {
-                        if (!matchedSong?.artist.isNullOrBlank()) {
-                            append(matchedSong!!.artist)
+                        matchedSong?.artist?.takeIf { it.isNotBlank() }?.let { artistName ->
+                            append(artistName)
                             append(" • ")
                         }
                         append(corrupt.errorMessage ?: "Integrity check failed")
