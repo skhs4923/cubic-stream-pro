@@ -215,6 +215,11 @@ class MainActivity : ComponentActivity() {
         viewModel.checkPendingCloudAuthResult(this)
     }
 
+    override fun onStop() {
+        viewModel.persistPlaybackSnapshot()
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

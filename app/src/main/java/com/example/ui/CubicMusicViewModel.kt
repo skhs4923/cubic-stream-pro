@@ -22,9 +22,11 @@ import com.example.data.repository.ListeningStatsSnapshot
 import com.example.playback.ActiveDownloadState
 import com.example.playback.DspSettings
 import com.example.playback.EngineStorageSettings
+import com.example.playback.LastPlaybackStateStore
 import com.example.playback.PlaybackErrorState
 import com.example.playback.PlaybackServiceBridge
 import com.example.playback.PlaybackUiState
+import com.example.playback.SavedPlaybackSnapshot
 import com.example.playback.YouTubeIFrameFallbackBridge
 import com.cubicmusic.innertube.SearchFilter
 import com.example.system.GitHubReleaseChecker
@@ -155,40 +157,59 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     private var playlistPreloadJob: Job? = null
     private var lastPreloadedPlaylistId: Long? = null
 
+    // Restored paused snapshot shown after app close / background process death until the user taps Play
+    private val _restoredSnapshot = MutableStateFlow<SavedPlaybackSnapshot?>(null)
+
     val playbackState: StateFlow<PlaybackUiState> = combine(
         PlaybackServiceBridge.playbackState,
         YouTubeIFrameFallbackBridge.state,
         repository.allSongsFlow,
         _ytSleepTimerState,
-    ) { exoState, ytState, songs, ytSleep ->
+        _restoredSnapshot,
+    ) { exoState, ytState, songs, ytSleep, restored ->
         val (ytSleepRemaining, ytSleepEot) = ytSleep
-        val baseState = if (ytState.isActive && ytState.track != null) {
-            exoState.copy(
-                currentTrack = ytState.track,
-                queue = ytState.queue.ifEmpty { listOf(ytState.track) },
-                currentIndex = ytState.currentIndex.coerceAtLeast(0),
-                isPlaying = ytState.isPlaying,
-                isBuffering = ytState.isBuffering,
-                positionMs = ytState.positionMs,
-                durationMs = ytState.durationMs,
-                shuffleEnabled = ytState.shuffleEnabled,
-                smartShuffleEnabled = ytState.smartShuffleEnabled,
-                autoplayEnabled = ytState.autoplayEnabled,
-                repeatMode = ytState.repeatMode,
-                sleepTimerRemainingMs = ytSleepRemaining ?: exoState.sleepTimerRemainingMs,
-                sleepTimerEndOfTrack = ytSleepEot || exoState.sleepTimerEndOfTrack,
-                activeDeckLabel = "YT Music",
-                error = ytState.errorMessage?.let { msg ->
-                    PlaybackErrorState(
-                        mediaId = ytState.track.mediaId,
-                        message = msg,
-                        recoveryAttempt = 0,
-                        canRetry = true,
-                    )
-                },
+        val baseState = when {
+            ytState.isActive && ytState.track != null -> {
+                exoState.copy(
+                    currentTrack = ytState.track,
+                    queue = ytState.queue.ifEmpty { listOf(ytState.track) },
+                    currentIndex = ytState.currentIndex.coerceAtLeast(0),
+                    isPlaying = ytState.isPlaying,
+                    isBuffering = ytState.isBuffering,
+                    positionMs = ytState.positionMs,
+                    durationMs = ytState.durationMs,
+                    shuffleEnabled = ytState.shuffleEnabled,
+                    smartShuffleEnabled = ytState.smartShuffleEnabled,
+                    autoplayEnabled = ytState.autoplayEnabled,
+                    repeatMode = ytState.repeatMode,
+                    sleepTimerRemainingMs = ytSleepRemaining ?: exoState.sleepTimerRemainingMs,
+                    sleepTimerEndOfTrack = ytSleepEot || exoState.sleepTimerEndOfTrack,
+                    activeDeckLabel = "YT Music",
+                    error = ytState.errorMessage?.let { msg ->
+                        PlaybackErrorState(
+                            mediaId = ytState.track.mediaId,
+                            message = msg,
+                            recoveryAttempt = 0,
+                            canRetry = true,
+                        )
+                    },
+                )
+            }
+            exoState.currentTrack != null -> exoState
+            restored != null -> exoState.copy(
+                currentTrack = restored.track,
+                queue = restored.queue.ifEmpty { listOf(restored.track) },
+                currentIndex = restored.currentIndex.coerceIn(0, restored.queue.lastIndex.coerceAtLeast(0)),
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = restored.positionMs.coerceAtLeast(0L),
+                durationMs = restored.durationMs.takeIf { it > 0L } ?: restored.track.durationMs,
+                shuffleEnabled = restored.shuffleEnabled,
+                repeatMode = restored.repeatMode,
+                activeDeckLabel = if (restored.wasYouTubeIframe) "YT Music" else "Resume",
+                error = null,
             )
-        } else {
-            exoState
+            else -> exoState
         }
         val active = baseState.currentTrack
         val customArt = active?.let { t ->
@@ -329,6 +350,11 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         PlaybackServiceBridge.ensureConnected(app)
+        if (!YouTubeIFrameFallbackBridge.state.value.isActive &&
+            PlaybackServiceBridge.playbackState.value.currentTrack == null
+        ) {
+            _restoredSnapshot.value = LastPlaybackStateStore.load(app)
+        }
         restoreCachedUpdateIfPresent()
         YouTubeIFrameFallbackBridge.onExternalTrackRequested = { tracks, index ->
             playTrackFromList(tracks, index)
@@ -990,10 +1016,58 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
         playTrackFromList(if (list.isEmpty()) listOf(song.toAudioTrack()) else list, index)
     }
 
-    fun playTrackFromList(tracks: List<AudioTrack>, startIndex: Int) {
+    fun persistPlaybackSnapshot() {
+        val yt = YouTubeIFrameFallbackBridge.state.value
+        if (yt.isActive && yt.track != null) {
+            LastPlaybackStateStore.save(
+                context = app,
+                track = yt.track,
+                queue = yt.queue.ifEmpty { listOf(yt.track) },
+                currentIndex = yt.currentIndex.coerceAtLeast(0),
+                positionMs = yt.positionMs.coerceAtLeast(0L),
+                durationMs = yt.durationMs.takeIf { it > 0L } ?: yt.track.durationMs,
+                shuffleEnabled = yt.shuffleEnabled,
+                repeatMode = yt.repeatMode,
+                wasYouTubeIframe = true,
+            )
+            return
+        }
+        val exo = PlaybackServiceBridge.playbackState.value
+        val exoTrack = exo.currentTrack
+        if (exoTrack != null) {
+            LastPlaybackStateStore.save(
+                context = app,
+                track = exoTrack,
+                queue = exo.queue.ifEmpty { listOf(exoTrack) },
+                currentIndex = exo.currentIndex.coerceAtLeast(0),
+                positionMs = exo.positionMs.coerceAtLeast(0L),
+                durationMs = exo.durationMs.takeIf { it > 0L } ?: exoTrack.durationMs,
+                shuffleEnabled = exo.shuffleEnabled,
+                repeatMode = exo.repeatMode,
+                wasYouTubeIframe = false,
+            )
+            return
+        }
+        val restored = _restoredSnapshot.value ?: return
+        LastPlaybackStateStore.save(
+            context = app,
+            track = restored.track,
+            queue = restored.queue,
+            currentIndex = restored.currentIndex,
+            positionMs = restored.positionMs,
+            durationMs = restored.durationMs,
+            shuffleEnabled = restored.shuffleEnabled,
+            repeatMode = restored.repeatMode,
+            wasYouTubeIframe = restored.wasYouTubeIframe,
+        )
+    }
+
+    fun playTrackFromList(tracks: List<AudioTrack>, startIndex: Int, startPositionMs: Long = 0L) {
         if (tracks.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
         val target = tracks[safeIndex]
+        _restoredSnapshot.value = null
 
         playListJob?.cancel()
         playListJob = viewModelScope.launch {
@@ -1011,7 +1085,7 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 YouTubeIFrameFallbackBridge.stopAndDeactivate()
                 PlaybackServiceBridge.dispatch(app) { engine ->
-                    engine.playTracks(updated, safeIndex)
+                    engine.playTracks(updated, safeIndex, safeStartMs)
                 }
                 return@launch
             }
@@ -1065,11 +1139,11 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
                         if (YouTubeIFrameFallbackBridge.isYouTubeIFrameUri(playable.uri)) {
                             val videoId = YouTubeIFrameFallbackBridge.extractVideoId(playable.uri)
                             PlaybackServiceBridge.dispatch(app) { engine -> engine.stopAndClearQueue() }
-                            YouTubeIFrameFallbackBridge.playQueue(updatedList, safeIndex, videoId)
+                            YouTubeIFrameFallbackBridge.playQueue(updatedList, safeIndex, videoId, safeStartMs)
                         } else {
                             YouTubeIFrameFallbackBridge.stopAndDeactivate()
                             PlaybackServiceBridge.dispatch(app) { engine ->
-                                engine.playTracks(updatedList, safeIndex)
+                                engine.playTracks(updatedList, safeIndex, safeStartMs)
                             }
                         }
                     },
@@ -1132,12 +1206,19 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     fun jumpToQueueIndex(index: Int) {
         if (YouTubeIFrameFallbackBridge.state.value.isActive) {
             YouTubeIFrameFallbackBridge.jumpToQueueIndex(index)
-        } else {
+        } else if (PlaybackServiceBridge.playbackState.value.currentTrack != null) {
             PlaybackServiceBridge.dispatch(app) { engine -> engine.jumpToQueueIndex(index) }
+        } else {
+            val restored = _restoredSnapshot.value ?: return
+            val q = restored.queue.ifEmpty { listOf(restored.track) }
+            if (index !in q.indices) return
+            playTrackFromList(q, index)
         }
     }
 
     fun clearQueue() {
+        _restoredSnapshot.value = null
+        LastPlaybackStateStore.clear(app)
         YouTubeIFrameFallbackBridge.stopAndDeactivate()
         PlaybackServiceBridge.dispatch(app) { engine -> engine.stopAndClearQueue() }
     }
@@ -1145,24 +1226,43 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     fun togglePlayPause() {
         if (YouTubeIFrameFallbackBridge.state.value.isActive) {
             YouTubeIFrameFallbackBridge.togglePlayPause()
-        } else {
+            persistPlaybackSnapshot()
+        } else if (PlaybackServiceBridge.playbackState.value.currentTrack != null) {
             PlaybackServiceBridge.dispatch(app) { engine -> engine.togglePlayPause() }
+            persistPlaybackSnapshot()
+        } else {
+            val restored = _restoredSnapshot.value ?: return
+            playTrackFromList(
+                tracks = restored.queue.ifEmpty { listOf(restored.track) },
+                startIndex = restored.currentIndex.coerceIn(0, restored.queue.lastIndex.coerceAtLeast(0)),
+                startPositionMs = restored.positionMs.coerceAtLeast(0L),
+            )
         }
     }
 
     fun seekTo(positionMs: Long) {
         if (YouTubeIFrameFallbackBridge.state.value.isActive) {
             YouTubeIFrameFallbackBridge.seekTo(positionMs)
-        } else {
+        } else if (PlaybackServiceBridge.playbackState.value.currentTrack != null) {
             PlaybackServiceBridge.dispatch(app) { engine -> engine.seekTo(positionMs) }
+        } else {
+            val clamped = positionMs.coerceAtLeast(0L)
+            _restoredSnapshot.update { it?.copy(positionMs = clamped) }
+            persistPlaybackSnapshot()
         }
     }
 
     fun seekBy(deltaMs: Long) {
         if (YouTubeIFrameFallbackBridge.state.value.isActive) {
             YouTubeIFrameFallbackBridge.seekBy(deltaMs)
-        } else {
+        } else if (PlaybackServiceBridge.playbackState.value.currentTrack != null) {
             PlaybackServiceBridge.dispatch(app) { engine -> engine.seekBy(deltaMs) }
+        } else {
+            val restored = _restoredSnapshot.value ?: return
+            val maxDur = restored.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+            val target = (restored.positionMs + deltaMs).coerceIn(0L, maxDur)
+            _restoredSnapshot.value = restored.copy(positionMs = target)
+            persistPlaybackSnapshot()
         }
     }
 
@@ -1175,16 +1275,30 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
     fun skipToNext() {
         if (YouTubeIFrameFallbackBridge.state.value.isActive) {
             YouTubeIFrameFallbackBridge.skipToNext()
-        } else {
+        } else if (PlaybackServiceBridge.playbackState.value.currentTrack != null) {
             PlaybackServiceBridge.dispatch(app) { engine -> engine.skipToNext() }
+        } else {
+            val restored = _restoredSnapshot.value ?: return
+            val q = restored.queue.ifEmpty { listOf(restored.track) }
+            val nextIdx = (restored.currentIndex + 1).coerceAtMost(q.lastIndex)
+            playTrackFromList(q, nextIdx)
         }
     }
 
     fun skipToPrevious() {
         if (YouTubeIFrameFallbackBridge.state.value.isActive) {
             YouTubeIFrameFallbackBridge.skipToPrevious()
-        } else {
+        } else if (PlaybackServiceBridge.playbackState.value.currentTrack != null) {
             PlaybackServiceBridge.dispatch(app) { engine -> engine.skipToPrevious() }
+        } else {
+            val restored = _restoredSnapshot.value ?: return
+            if (restored.positionMs > 3_500L) {
+                seekTo(0L)
+                return
+            }
+            val q = restored.queue.ifEmpty { listOf(restored.track) }
+            val prevIdx = (restored.currentIndex - 1).coerceAtLeast(0)
+            playTrackFromList(q, prevIdx)
         }
     }
 

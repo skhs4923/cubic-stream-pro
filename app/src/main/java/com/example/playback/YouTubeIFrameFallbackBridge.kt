@@ -97,6 +97,9 @@ object YouTubeIFrameFallbackBridge {
     @Volatile
     private var pendingAutoPlay: Boolean = false
 
+    @Volatile
+    private var pendingStartPositionMs: Long = 0L
+
     internal val isPendingAutoPlayForTests: Boolean
         get() = pendingAutoPlay
 
@@ -184,6 +187,7 @@ object YouTubeIFrameFallbackBridge {
         tracks: List<AudioTrack>,
         startIndex: Int = 0,
         resolvedVideoId: String? = null,
+        startPositionMs: Long = 0L,
     ) {
         if (tracks.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
@@ -223,6 +227,8 @@ object YouTubeIFrameFallbackBridge {
             safeIndex + 1,
             tracks.size,
         )
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        pendingStartPositionMs = safeStartMs
         _state.value = YouTubeIFrameState(
             isActive = true,
             videoId = vid,
@@ -231,7 +237,7 @@ object YouTubeIFrameFallbackBridge {
             currentIndex = safeIndex,
             isPlaying = false,
             isBuffering = true,
-            positionMs = 0L,
+            positionMs = safeStartMs,
             durationMs = target.durationMs,
             playbackRate = prev.playbackRate,
             shuffleEnabled = prev.shuffleEnabled,
@@ -435,6 +441,7 @@ object YouTubeIFrameFallbackBridge {
     }
 
     fun seekTo(positionMs: Long) {
+        pendingStartPositionMs = 0L
         val sec = (positionMs / 1000.0).coerceAtLeast(0.0)
         evalJs("if (window.cubicSeekTo) window.cubicSeekTo($sec);")
         _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
@@ -463,6 +470,7 @@ object YouTubeIFrameFallbackBridge {
     fun stopAndDeactivate() {
         recoveryJob?.cancel()
         pendingAutoPlay = false
+        pendingStartPositionMs = 0L
         if (!_state.value.isActive) return
         evalJs("if (window.cubicStop) window.cubicStop();")
         isPlayerReady = false
@@ -643,6 +651,10 @@ object YouTubeIFrameFallbackBridge {
         }
         evalJs("if (window.cubicSetRate) window.cubicSetRate(${current.playbackRate});")
         evalJs("if (window.cubicLoadVideo) window.cubicLoadVideo('${sanitizeId(vid)}', false);")
+        val resumeMs = pendingStartPositionMs
+        if (resumeMs > 1_000L) {
+            evalJs("if (window.cubicSeekTo) window.cubicSeekTo(${resumeMs / 1000.0});")
+        }
     }
 
     internal fun onJsStateChanged(ytState: Int) {
@@ -654,6 +666,11 @@ object YouTubeIFrameFallbackBridge {
         if (ytState == 1) {
             pendingAutoPlay = false
             bufferingWatchdogJob?.cancel()
+            val resumeMs = pendingStartPositionMs
+            if (resumeMs > 1_000L) {
+                pendingStartPositionMs = 0L
+                evalJs("if (window.cubicSeekTo) window.cubicSeekTo(${resumeMs / 1000.0});")
+            }
         } else if ((ytState == 5 || ytState == -1) && pendingAutoPlay && _state.value.isActive) {
             keepAliveInBackground()
             evalJs("if (window.cubicPlay) window.cubicPlay();")
@@ -669,6 +686,8 @@ object YouTubeIFrameFallbackBridge {
 
     internal fun onJsProgress(currentSec: Double, durationSec: Double) {
         val posMs = (currentSec * 1000.0).toLong().coerceAtLeast(0L)
+        val pendingMs = pendingStartPositionMs
+        if (pendingMs > 1_000L && posMs < 1_000L) return
         val reportedDur = (durationSec * 1000.0).toLong()
         val durMs = if (reportedDur > 0L) reportedDur else (_state.value.track?.durationMs ?: 0L)
         _state.update { it.copy(positionMs = posMs, durationMs = durMs) }

@@ -442,6 +442,30 @@ class PlayerServiceModern : MediaLibraryService() {
                 }
         }
 
+        // Persist last-played track, queue, and position (immediately on state transitions, every ~3s while playing)
+        serviceScope.launch {
+            PlaybackServiceBridge.playbackState
+                .distinctUntilChangedBy {
+                    listOf(it.currentTrack?.mediaId, it.currentIndex, it.isPlaying, it.shuffleEnabled, it.repeatMode, it.positionMs / 3_000L)
+                }
+                .collectLatest {
+                    if (!YouTubeIFrameFallbackBridge.state.value.isActive) {
+                        persistCurrentPlaybackSnapshot()
+                    }
+                }
+        }
+        serviceScope.launch {
+            YouTubeIFrameFallbackBridge.state
+                .distinctUntilChangedBy {
+                    listOf(it.isActive, it.track?.mediaId, it.currentIndex, it.isPlaying, it.shuffleEnabled, it.repeatMode, it.positionMs / 3_000L)
+                }
+                .collectLatest { ytState ->
+                    if (ytState.isActive) {
+                        persistCurrentPlaybackSnapshot()
+                    }
+                }
+        }
+
         if (app != null) {
             serviceScope.launch {
                 app.dspPreferencesRepository.dspSettingsFlow.collectLatest { settings ->
@@ -647,7 +671,39 @@ class PlayerServiceModern : MediaLibraryService() {
         return mediaLibrarySession
     }
 
+    private fun persistCurrentPlaybackSnapshot() {
+        val yt = YouTubeIFrameFallbackBridge.state.value
+        if (yt.isActive && yt.track != null) {
+            LastPlaybackStateStore.save(
+                context = applicationContext,
+                track = yt.track,
+                queue = yt.queue.ifEmpty { listOf(yt.track) },
+                currentIndex = yt.currentIndex.coerceAtLeast(0),
+                positionMs = yt.positionMs.coerceAtLeast(0L),
+                durationMs = yt.durationMs.takeIf { it > 0L } ?: yt.track.durationMs,
+                shuffleEnabled = yt.shuffleEnabled,
+                repeatMode = yt.repeatMode,
+                wasYouTubeIframe = true,
+            )
+            return
+        }
+        val exo = engine.uiState.value
+        val track = exo.currentTrack ?: return
+        LastPlaybackStateStore.save(
+            context = applicationContext,
+            track = track,
+            queue = exo.queue.ifEmpty { listOf(track) },
+            currentIndex = exo.currentIndex.coerceAtLeast(0),
+            positionMs = exo.positionMs.coerceAtLeast(0L),
+            durationMs = exo.durationMs.takeIf { it > 0L } ?: track.durationMs,
+            shuffleEnabled = exo.shuffleEnabled,
+            repeatMode = exo.repeatMode,
+            wasYouTubeIframe = false,
+        )
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
+        persistCurrentPlaybackSnapshot()
         val player = mediaLibrarySession?.player
         val yt = YouTubeIFrameFallbackBridge.state.value
         val ytPlaying = yt.isActive && (yt.isPlaying || yt.isBuffering)
@@ -801,6 +857,7 @@ class PlayerServiceModern : MediaLibraryService() {
 
     override fun onDestroy() {
         Timber.i("PlayerServiceModern shutting down…")
+        persistCurrentPlaybackSnapshot()
         if (noisyReceiverRegistered) {
             runCatching { unregisterReceiver(becomingNoisyReceiver) }
             noisyReceiverRegistered = false

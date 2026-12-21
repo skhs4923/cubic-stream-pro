@@ -488,8 +488,9 @@ class DualPlayerCrossfadeController(
         }
     }
 
-    fun playTracks(tracks: List<AudioTrack>, startIndex: Int = 0) {
+    fun playTracks(tracks: List<AudioTrack>, startIndex: Int = 0, startPositionMs: Long = 0L) {
         if (tracks.isEmpty()) return
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
         invalidateStandbyPreBuffer("playTracks")
         playTracksJob?.cancel()
         playTracksJob = scope.launch {
@@ -552,6 +553,7 @@ class DualPlayerCrossfadeController(
                     tracks = queueTracks.toList(),
                     startIndex = safeIndex,
                     resolvedVideoId = YouTubeIFrameFallbackBridge.extractVideoId(targetTrack.uri),
+                    startPositionMs = safeStartMs,
                 )
                 return@launch
             }
@@ -576,7 +578,7 @@ class DualPlayerCrossfadeController(
 
             val mediaItems = queueTracks.map { it.toMediaItem() }
             requestSharedAudioFocus()
-            activeDeck.setMediaItems(mediaItems, safeIndex, 0L)
+            activeDeck.setMediaItems(mediaItems, safeIndex, safeStartMs)
             applyDspToPlayer(activeDeck, dspSettings)
             activeDeck.volume = if (duckedByFocusLoss) 0.25f else 1f
             activeDeck.prepare()
@@ -584,7 +586,7 @@ class DualPlayerCrossfadeController(
             activeDeck.play()
 
             lastConfirmedMediaId = queueTracks[safeIndex].mediaId
-            lastKnownPositionMs = 0L
+            lastKnownPositionMs = safeStartMs
             onTrackStartedPlaying(queueTracks[safeIndex])
             syncStateFromActiveDeck()
             preResolveNextTrackIfStale()
