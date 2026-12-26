@@ -193,8 +193,11 @@ class LyricsEngine(
                 }
             }
 
-            // 1b. /api/search with clean title + artist, then simplified + vowel-folded retries (fixes Mayaavi -> Mayavi)
+            // 1b. /api/search with clean title + artist, simplified, vowel-folded, and joined-word retries
             val compactTitle = compactTranslitVowels(normalized.simplifiedTitle)
+            val titleWords = normalized.simplifiedTitle.split(Regex("\\s+")).filter { it.length >= 2 }
+            val joinedFirstTwo = if (titleWords.size >= 2) "${titleWords[0]}${titleWords[1]}" else ""
+            val joinedAll = if (titleWords.size in 2..4) titleWords.joinToString("") else ""
             val searchQueries = buildList {
                 add("${normalized.cleanTitle} ${normalized.cleanArtist}".trim())
                 val simplePair = "${normalized.simplifiedTitle} ${normalized.primaryArtist}".trim()
@@ -207,6 +210,8 @@ class LyricsEngine(
                     if (compactPair.isNotBlank() && compactPair !in this) add(compactPair)
                     if (compactTitle !in this) add(compactTitle)
                 }
+                if (joinedFirstTwo.isNotBlank() && joinedFirstTwo !in this) add(joinedFirstTwo)
+                if (joinedAll.isNotBlank() && joinedAll != joinedFirstTwo && joinedAll !in this) add(joinedAll)
             }
 
             var bestResult: LyricsResult? = null
@@ -257,13 +262,17 @@ class LyricsEngine(
 
             var titleScore = tokenJaccard(targetTitle, candTitle)
             var exactTitleBonus = 0.0
-            if (foldedCandT == foldedTargetT) {
+            val compactTargetT = foldedTargetT.replace(" ", "")
+            val compactCandT = foldedCandT.replace(" ", "")
+            if (foldedCandT == foldedTargetT || (compactCandT.isNotBlank() && compactCandT == compactTargetT)) {
                 titleScore = 1.0
                 exactTitleBonus = 22.0
             } else if (foldedTargetT.length >= 3 &&
-                (foldedCandT.contains(foldedTargetT) || foldedTargetT.contains(foldedCandT))
+                (foldedCandT.contains(foldedTargetT) ||
+                    foldedTargetT.contains(foldedCandT) ||
+                    (compactCandT.length >= 5 && (compactTargetT.contains(compactCandT) || compactCandT.contains(compactTargetT))))
             ) {
-                titleScore = maxOf(titleScore, 0.72)
+                titleScore = maxOf(titleScore, 0.78)
             }
             // Reject unrelated tracks that merely happen to share a similar duration
             if (titleScore < 0.25) continue
