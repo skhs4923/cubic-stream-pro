@@ -45,6 +45,7 @@ data class LyricsUiState(
     val showTranslated: Boolean = false,
     val isTranslating: Boolean = false,
     val isEditedByUser: Boolean = false,
+    val syncOffsetMs: Long = 0L,
     val statusMessage: String? = null,
 )
 
@@ -83,6 +84,50 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
     private val cloudSync = app.cloudSyncRepository
 
     private val lyricsPrefs = application.getSharedPreferences(LYRICS_PREFS_NAME, Context.MODE_PRIVATE)
+    private val syncOffsetPrefs = application.getSharedPreferences(LYRICS_OFFSETS_PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun loadSyncOffsetMs(mediaId: String?): Long {
+        if (mediaId.isNullOrBlank()) return 0L
+        return syncOffsetPrefs.getLong(mediaId, 0L).coerceIn(-30_000L, 30_000L)
+    }
+
+    fun adjustSyncOffset(mediaId: String, deltaMs: Long) {
+        if (mediaId.isBlank()) return
+        val next = (loadSyncOffsetMs(mediaId) + deltaMs).coerceIn(-30_000L, 30_000L)
+        if (next == 0L) {
+            syncOffsetPrefs.edit().remove(mediaId).apply()
+        } else {
+            syncOffsetPrefs.edit().putLong(mediaId, next).apply()
+        }
+        if (_lyricsState.value.mediaId == mediaId) {
+            _lyricsState.update { it.copy(syncOffsetMs = next) }
+        }
+    }
+
+    fun resetSyncOffset(mediaId: String) {
+        if (mediaId.isBlank()) return
+        syncOffsetPrefs.edit().remove(mediaId).apply()
+        if (_lyricsState.value.mediaId == mediaId) {
+            _lyricsState.update { it.copy(syncOffsetMs = 0L) }
+        }
+    }
+
+    /**
+     * Re-synthesizes estimated timestamps if the current track has plain (synthetic-sync) lyrics
+     * and the real player duration arrives after lyrics were loaded.
+     */
+    fun onTrackDurationUpdated(mediaId: String?, durationMs: Long) {
+        if (mediaId.isNullOrBlank() || durationMs <= 15_000L) return
+        val current = _lyricsState.value
+        if (current.mediaId != mediaId) return
+        val res = current.result ?: return
+        if (!res.isSyntheticSync || res.lines.isEmpty()) return
+        val lastEnd = res.lines.lastOrNull()?.endMs ?: 0L
+        if (kotlin.math.abs(lastEnd - (durationMs * 0.94)) < 5_000L) return
+        val resynced = LrcAndKaraokeParser.synthesizeTimestamps(res.lines, durationMs)
+        val updated = applyRomanizationIfEnabled(res.copy(lines = resynced), current.showRomanized)
+        _lyricsState.update { it.copy(result = updated) }
+    }
 
     private val _lyricsState = MutableStateFlow(
         LyricsUiState(
@@ -167,6 +212,7 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
         _commentsState.value = TrackCommentsUiState(mediaId = nextId)
 
         val keepRomanized = _lyricsState.value.showRomanized
+        val savedOffsetMs = loadSyncOffsetMs(nextId)
 
         if (track == null) {
             _lyricsState.value = LyricsUiState(showRomanized = keepRomanized)
@@ -177,6 +223,7 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
             mediaId = track.mediaId,
             isLoading = true,
             showRomanized = keepRomanized,
+            syncOffsetMs = savedOffsetMs,
         )
 
         lyricsJob = viewModelScope.launch {
@@ -917,7 +964,10 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
 
     private suspend fun persistLyricsToRoom(result: LyricsResult, isEditedByUser: Boolean) {
         withContext(Dispatchers.IO) {
-            val syncedText = if (result.isSynced) LrcAndKaraokeParser.serializeToLrc(result.lines) else null
+            // Only persist real time-synced LRC (or user-edited lyrics) into syncedLrc.
+            // Never save guessed synthetic timestamps as real LRC, or plain lyrics stay stuck desynced forever.
+            val shouldStoreSynced = result.isSynced && (!result.isSyntheticSync || isEditedByUser)
+            val syncedText = if (shouldStoreSynced) LrcAndKaraokeParser.serializeToLrc(result.lines) else null
             val plainText = result.lines.joinToString("\n") { it.text }
             lyricsDao.upsertLyrics(
                 LyricsEntity(
@@ -980,6 +1030,7 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
 
     companion object {
         private const val LYRICS_PREFS_NAME = "lyrics_preferences"
+        private const val LYRICS_OFFSETS_PREFS_NAME = "lyrics_sync_offsets"
         private const val KEY_ROMANIZE_EN = "romanize_lyrics_en"
     }
 }

@@ -1653,12 +1653,13 @@ private fun LyricsPeekCard(
     val lines = lyricsState.result?.lines.orEmpty()
     val isSynced = lyricsState.result?.isSynced == true
     val showRomanized = lyricsState.showRomanized
-    val previewLines = remember(lines, positionMs, isSynced, showRomanized) {
+    val adjustedPositionMs = (positionMs + lyricsState.syncOffsetMs).coerceAtLeast(0L)
+    val previewLines = remember(lines, adjustedPositionMs, isSynced, showRomanized) {
         if (lines.isEmpty()) {
             emptyList()
         } else {
             val window = if (isSynced) {
-                val activeIdx = lines.indexOfLast { positionMs >= it.startMs }.coerceAtLeast(0)
+                val activeIdx = lines.indexOfLast { adjustedPositionMs >= it.startMs }.coerceAtLeast(0)
                 lines.drop(activeIdx).take(4)
             } else {
                 lines.take(4)

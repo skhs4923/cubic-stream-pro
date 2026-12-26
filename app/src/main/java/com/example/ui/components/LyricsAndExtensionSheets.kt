@@ -180,6 +180,8 @@ fun LyricsOverlaySheet(
     onToggleTranslate: () -> Unit,
     onSaveEditedLyrics: (AudioTrack, String) -> Unit,
     onRetryOrSearchLyrics: (AudioTrack, String?, String?) -> Unit = { _, _, _ -> },
+    onAdjustSyncOffset: (AudioTrack, Long) -> Unit = { _, _ -> },
+    onResetSyncOffset: (AudioTrack) -> Unit = {},
 ) {
     AnimatedVisibility(
         visible = visible && track != null,
@@ -215,9 +217,11 @@ fun LyricsOverlaySheet(
 
         val lines = lyricsState.result?.lines.orEmpty()
         val isSynced = lyricsState.result?.isSynced == true
-        val activeIndex = remember(lines, positionMs, isSynced) {
+        val isSyntheticSync = lyricsState.result?.isSyntheticSync == true
+        val adjustedPositionMs = (positionMs + lyricsState.syncOffsetMs).coerceAtLeast(0L)
+        val activeIndex = remember(lines, adjustedPositionMs, isSynced) {
             if (!isSynced || lines.isEmpty()) -1
-            else lines.indexOfLast { positionMs >= it.startMs }.coerceAtLeast(0)
+            else lines.indexOfLast { adjustedPositionMs >= it.startMs }.coerceAtLeast(0)
         }
         val listState = rememberLazyListState()
 
@@ -449,7 +453,12 @@ fun LyricsOverlaySheet(
                             text = buildString {
                                 append(currentTrack.artist)
                                 lyricsState.activeProvider?.let { append(" • ${it.name}") }
-                                if (isSynced) append(" • KARAOKE")
+                                if (isSynced && isSyntheticSync) append(" • EST. SYNC")
+                                else if (isSynced) append(" • KARAOKE")
+                                if (lyricsState.syncOffsetMs != 0L) {
+                                    val sec = lyricsState.syncOffsetMs / 1000.0
+                                    append(if (sec > 0) " • +${sec}s" else " • ${sec}s")
+                                }
                                 if (lyricsState.showRomanized) append(" • PHONETIC EN")
                                 if (lyricsState.isEditedByUser) append(" • EDITED")
                             },
@@ -541,6 +550,36 @@ fun LyricsOverlaySheet(
                         },
                         modifier = Modifier.testTag("lyrics_romanize_button"),
                     )
+                    if (isSynced) {
+                        val offsetLabel = if (lyricsState.syncOffsetMs == 0L) {
+                            "0.0s"
+                        } else {
+                            val sec = lyricsState.syncOffsetMs / 1000.0
+                            if (sec > 0) "+${sec}s" else "${sec}s"
+                        }
+                        OutlinedButton(
+                            onClick = { onAdjustSyncOffset(currentTrack, -500L) },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("lyrics_sync_delay_button"),
+                        ) {
+                            Text("-0.5s")
+                        }
+                        FilterChip(
+                            selected = lyricsState.syncOffsetMs != 0L,
+                            onClick = { onResetSyncOffset(currentTrack) },
+                            label = { Text(offsetLabel) },
+                            modifier = Modifier.testTag("lyrics_sync_reset_chip"),
+                        )
+                        OutlinedButton(
+                            onClick = { onAdjustSyncOffset(currentTrack, 500L) },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("lyrics_sync_advance_button"),
+                        ) {
+                            Text("+0.5s")
+                        }
+                    }
                     FilledTonalButton(
                         onClick = { showSearchDialog = true },
                         shape = RoundedCornerShape(12.dp),
@@ -727,7 +766,7 @@ fun LyricsOverlaySheet(
                                         nextLineStartMs = nextStartMs,
                                         isActive = isActive,
                                         isSynced = isSynced,
-                                        positionMs = positionMs,
+                                        positionMs = adjustedPositionMs,
                                         showRomanized = lyricsState.showRomanized,
                                         showTranslated = lyricsState.showTranslated,
                                         shareSelectionMode = shareSelectionMode,
@@ -742,7 +781,7 @@ fun LyricsOverlaySheet(
                                                     selectedLineIndices
                                                 }
                                             } else if (isSynced && line.startMs >= 0L) {
-                                                onSeekTo(line.startMs)
+                                                onSeekTo((line.startMs - lyricsState.syncOffsetMs).coerceAtLeast(0L))
                                             }
                                         },
                                     )

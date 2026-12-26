@@ -1005,7 +1005,7 @@ object YouTubeIFrameFallbackBridge {
                       var dur = player.getDuration() || 0;
                       CubicBridge.onProgress(pos, dur);
                     }
-                  }, 500);
+                  }, 250);
                 }
 
                 window.cubicLoadVideo = function(vid, forceReload) {
@@ -1241,7 +1241,7 @@ object YouTubeIFrameFallbackBridge {
                     CubicBridge.onStateChange(0);
                   }
                 }
-              }, 450);
+              }, 250);
             })();
         """.trimIndent()
     }

@@ -532,6 +532,10 @@ private fun CubicMusicRoot(
         extensionsViewModel.onActiveTrackChanged(playbackState.currentTrack)
     }
 
+    LaunchedEffect(playbackState.currentTrack?.mediaId, playbackState.durationMs) {
+        extensionsViewModel.onTrackDurationUpdated(playbackState.currentTrack?.mediaId, playbackState.durationMs)
+    }
+
     LaunchedEffect(playbackState.currentTrack?.mediaId, playbackState.isPlaying) {
         extensionsViewModel.syncDiscordPlayback(playbackState)
     }
@@ -1328,6 +1332,8 @@ private fun CubicMusicRoot(
             onToggleTranslate = { extensionsViewModel.toggleTranslation() },
             onSaveEditedLyrics = extensionsViewModel::saveInlineEditedLyrics,
             onRetryOrSearchLyrics = extensionsViewModel::retryOrSearchLyrics,
+            onAdjustSyncOffset = { track, deltaMs -> extensionsViewModel.adjustSyncOffset(track.mediaId, deltaMs) },
+            onResetSyncOffset = { track -> extensionsViewModel.resetSyncOffset(track.mediaId) },
         )
 
         // Track Comments Sheet

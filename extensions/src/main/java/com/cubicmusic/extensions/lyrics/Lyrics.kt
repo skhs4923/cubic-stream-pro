@@ -122,7 +122,7 @@ class LyricsEngine(
 ) {
     private val httpClient: OkHttpClient = okHttpClient ?: OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val normalizedSimpUrl = simpMusicBaseUrl.trimEnd('/')
@@ -193,7 +193,8 @@ class LyricsEngine(
                 }
             }
 
-            // 1b. /api/search with clean title + artist, then retry with simplified title + primary artist
+            // 1b. /api/search with clean title + artist, then simplified + vowel-folded retries (fixes Mayaavi -> Mayavi)
+            val compactTitle = compactTranslitVowels(normalized.simplifiedTitle)
             val searchQueries = buildList {
                 add("${normalized.cleanTitle} ${normalized.cleanArtist}".trim())
                 val simplePair = "${normalized.simplifiedTitle} ${normalized.primaryArtist}".trim()
@@ -201,60 +202,147 @@ class LyricsEngine(
                 if (normalized.simplifiedTitle.isNotBlank() && normalized.simplifiedTitle !in this) {
                     add(normalized.simplifiedTitle)
                 }
+                if (compactTitle.isNotBlank() && !compactTitle.equals(normalized.simplifiedTitle, ignoreCase = true)) {
+                    val compactPair = "$compactTitle ${normalized.primaryArtist}".trim()
+                    if (compactPair.isNotBlank() && compactPair !in this) add(compactPair)
+                    if (compactTitle !in this) add(compactTitle)
+                }
             }
 
+            var bestResult: LyricsResult? = null
+            var bestScore = Double.NEGATIVE_INFINITY
             for (query in searchQueries) {
                 val searchUrl = "https://lrclib.net/api/search?q=${URLEncoder.encode(query, "UTF-8")}"
                 val body = executeJsonGet(searchUrl) ?: continue
                 val arr = runCatching { JSONArray(body) }.getOrNull() ?: continue
-                val matched = pickBestLrcLibCandidate(mediaId, arr, durationMs)
-                if (matched != null) return matched
+                val scored = pickBestLrcLibCandidateScored(
+                    mediaId = mediaId,
+                    arr = arr,
+                    targetTitle = normalized.simplifiedTitle,
+                    targetArtist = normalized.primaryArtist.ifBlank { normalized.cleanArtist },
+                    durationMs = durationMs,
+                )
+                if (scored != null && scored.second > bestScore) {
+                    bestResult = scored.first
+                    bestScore = scored.second
+                    if (!bestResult.isSyntheticSync && bestScore >= 95.0) {
+                        return bestResult
+                    }
+                }
             }
+            if (bestResult != null) return bestResult
         } catch (t: Throwable) {
             Timber.w(t, "LRCLIB lookup failed for %s", title)
         }
         return null
     }
 
-    private fun pickBestLrcLibCandidate(
+    private fun pickBestLrcLibCandidateScored(
         mediaId: String,
         arr: JSONArray,
+        targetTitle: String,
+        targetArtist: String,
         durationMs: Long,
-    ): LyricsResult? {
+    ): Pair<LyricsResult, Double>? {
         val targetSec = if (durationMs > 0L) durationMs / 1000.0 else -1.0
-        var bestStrict: LyricsResult? = null
-        var bestStrictDelta = Double.MAX_VALUE
-        var bestRelaxed: LyricsResult? = null
-        var bestRelaxedDelta = Double.MAX_VALUE
+        var best: Pair<LyricsResult, Double>? = null
 
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val candidateDurationSec = obj.optDouble("duration", -1.0)
-            val deltaSec = if (targetSec > 0.0 && candidateDurationSec > 0.0) {
-                kotlin.math.abs(candidateDurationSec - targetSec)
+            val candTitle = obj.optString("trackName").ifBlank { obj.optString("name") }.trim()
+            val candArtist = obj.optString("artistName").trim()
+            val foldedTargetT = foldForMatch(targetTitle)
+            val foldedCandT = foldForMatch(candTitle)
+            if (foldedCandT.isBlank()) continue
+
+            var titleScore = tokenJaccard(targetTitle, candTitle)
+            if (foldedCandT == foldedTargetT) {
+                titleScore = 1.0
+            } else if (foldedTargetT.length >= 3 &&
+                (foldedCandT.contains(foldedTargetT) || foldedTargetT.contains(foldedCandT))
+            ) {
+                titleScore = maxOf(titleScore, 0.72)
+            }
+            // Reject unrelated tracks that merely happen to share a similar duration
+            if (titleScore < 0.25) continue
+
+            val artistScore = if (targetArtist.isBlank()) {
+                0.5
+            } else {
+                val foldedTargetA = foldForMatch(targetArtist)
+                val foldedCandA = foldForMatch(candArtist)
+                if (foldedCandA.isNotBlank() &&
+                    (foldedCandA == foldedTargetA || foldedCandA.contains(foldedTargetA) || foldedTargetA.contains(foldedCandA))
+                ) {
+                    1.0
+                } else {
+                    tokenJaccard(targetArtist, candArtist)
+                }
+            }
+
+            val candDurationSec = obj.optDouble("duration", -1.0)
+            val durationScore = if (targetSec > 10.0 && candDurationSec > 10.0) {
+                val delta = kotlin.math.abs(candDurationSec - targetSec)
+                when {
+                    delta <= 3.0 -> 40.0
+                    delta <= 8.0 -> 28.0
+                    delta <= 15.0 -> 14.0
+                    delta <= LRCLIB_MAX_DURATION_DELTA_SEC -> 0.0
+                    delta <= LRCLIB_RELAXED_DURATION_DELTA_SEC -> -20.0
+                    else -> -55.0
+                }
             } else {
                 0.0
             }
+
             val parsed = parseLrcLibEntry(mediaId, obj, durationMs) ?: continue
-            if (targetSec <= 0.0 || candidateDurationSec <= 0.0 || deltaSec <= LRCLIB_MAX_DURATION_DELTA_SEC) {
-                val better = bestStrict == null ||
-                    (!parsed.isSyntheticSync && bestStrict.isSyntheticSync) ||
-                    (parsed.isSyntheticSync == bestStrict.isSyntheticSync && deltaSec < bestStrictDelta)
-                if (better) {
-                    bestStrict = parsed
-                    bestStrictDelta = deltaSec
-                }
-            } else if (deltaSec <= LRCLIB_RELAXED_DURATION_DELTA_SEC) {
-                val better = bestRelaxed == null ||
-                    (!parsed.isSyntheticSync && bestRelaxed.isSyntheticSync) ||
-                    (parsed.isSyntheticSync == bestRelaxed.isSyntheticSync && deltaSec < bestRelaxedDelta)
-                if (better) {
-                    bestRelaxed = parsed
-                    bestRelaxedDelta = deltaSec
-                }
+            val syncBonus = if (!parsed.isSyntheticSync) 35.0 else 8.0
+            val totalScore = titleScore * 55.0 + artistScore * 30.0 + durationScore + syncBonus
+            if (totalScore < 20.0) continue
+
+            if (best == null || totalScore > best.second) {
+                best = parsed to totalScore
             }
         }
-        return bestStrict ?: bestRelaxed
+        return best
+    }
+
+    private fun compactTranslitVowels(input: String): String =
+        input
+            .replace(Regex("aa", RegexOption.IGNORE_CASE), "a")
+            .replace(Regex("ee", RegexOption.IGNORE_CASE), "e")
+            .replace(Regex("oo", RegexOption.IGNORE_CASE), "o")
+            .replace(Regex("ii", RegexOption.IGNORE_CASE), "i")
+            .replace(Regex("uu", RegexOption.IGNORE_CASE), "u")
+            .trim()
+
+    private fun foldForMatch(input: String): String =
+        input
+            .lowercase(Locale.US)
+            .replace(Regex("aa+"), "a")
+            .replace(Regex("ee+"), "i")
+            .replace(Regex("oo+"), "u")
+            .replace(Regex("ii+"), "i")
+            .replace(Regex("uu+"), "u")
+            .replace("ph", "f")
+            .replace("bh", "b")
+            .replace("dh", "d")
+            .replace("th", "t")
+            .replace("kh", "k")
+            .replace("gh", "g")
+            .replace("sh", "s")
+            .replace('v', 'w')
+            .replace(Regex("[^a-z0-9\\u0900-\\u0D7F\\u3040-\\u9FFF\\uAC00-\\uD7AF\\s]"), " ")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+
+    private fun tokenJaccard(a: String, b: String): Double {
+        val ta = foldForMatch(a).split(' ').filter { it.length >= 2 }.toSet()
+        val tb = foldForMatch(b).split(' ').filter { it.length >= 2 }.toSet()
+        if (ta.isEmpty() || tb.isEmpty()) return 0.0
+        val inter = ta.intersect(tb).size
+        val union = (ta.size + tb.size - inter).coerceAtLeast(1)
+        return inter.toDouble() / union.toDouble()
     }
 
     private fun parseLrcLibEntry(mediaId: String, obj: JSONObject, durationMs: Long): LyricsResult? {
@@ -554,6 +642,7 @@ class LyricsEngine(
         durationMs: Long,
     ): LyricsResult? {
         val normalized = LyricsQueryNormalizer.normalize(title, artist)
+        val compactTitle = compactTranslitVowels(normalized.simplifiedTitle)
         val pairs = buildList {
             if (normalized.cleanArtist.isNotBlank() && normalized.cleanTitle.isNotBlank()) {
                 add(normalized.cleanArtist to normalized.cleanTitle)
@@ -561,6 +650,10 @@ class LyricsEngine(
             if (normalized.primaryArtist.isNotBlank() && normalized.simplifiedTitle.isNotBlank()) {
                 val simple = normalized.primaryArtist to normalized.simplifiedTitle
                 if (simple !in this) add(simple)
+            }
+            if (normalized.primaryArtist.isNotBlank() && compactTitle.isNotBlank()) {
+                val folded = normalized.primaryArtist to compactTitle
+                if (folded !in this) add(folded)
             }
         }
 
@@ -811,7 +904,59 @@ class LyricsEngine(
             browseJson: JSONObject,
             durationMs: Long,
         ): LyricsResult? {
-            // Look for musicDescriptionShelfRenderer.description.runs recursively
+            // 1. Prefer genuinely synced timedLyricsData if YouTube Music provides it
+            fun findTimedLyrics(node: Any?): List<LyricsLine>? {
+                when (node) {
+                    is JSONObject -> {
+                        val timedArr = node.optJSONArray("timedLyricsData")
+                        if (timedArr != null && timedArr.length() > 0) {
+                            val timed = mutableListOf<Pair<Long, String>>()
+                            for (i in 0 until timedArr.length()) {
+                                val row = timedArr.optJSONObject(i) ?: continue
+                                val lineText = row.optString("lyricLine").trim()
+                                val cue = row.optJSONObject("cueRange")
+                                val startMs = cue?.optString("startTimeMilliseconds")?.toLongOrNull()
+                                    ?: cue?.optLong("startTimeMilliseconds", -1L)
+                                    ?: -1L
+                                if (lineText.isNotEmpty() && startMs >= 0L) {
+                                    timed += startMs to lineText
+                                }
+                            }
+                            if (timed.isNotEmpty()) {
+                                val sorted = timed.sortedBy { it.first }
+                                return sorted.mapIndexed { idx, (startMs, text) ->
+                                    val nextStart = sorted.getOrNull(idx + 1)?.first ?: (startMs + 6_000L)
+                                    val cappedEnd = minOf(nextStart, startMs + 12_000L).coerceAtLeast(startMs + 500L)
+                                    LyricsLine(startMs = startMs, endMs = cappedEnd, text = text)
+                                }
+                            }
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) {
+                            findTimedLyrics(node.opt(keys.next()))?.let { return it }
+                        }
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) {
+                            findTimedLyrics(node.opt(i))?.let { return it }
+                        }
+                    }
+                }
+                return null
+            }
+
+            findTimedLyrics(browseJson)?.let { syncedLines ->
+                return LyricsResult(
+                    mediaId = mediaId,
+                    provider = LyricsProviderId.YOUTUBE_MUSIC,
+                    isSynced = true,
+                    hasWordTiming = false,
+                    lines = syncedLines,
+                    isSyntheticSync = false,
+                )
+            }
+
+            // 2. Fallback to musicDescriptionShelfRenderer.description.runs (plain text)
             fun findDescriptionText(node: Any?): String? {
                 when (node) {
                     is JSONObject -> {
@@ -866,14 +1011,20 @@ class LyricsEngine(
 object LrcAndKaraokeParser {
 
     private val LINE_TAG_REGEX = Regex("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?]")
+    private val OFFSET_TAG_REGEX = Regex("^\\[offset:\\s*([+-]?\\d+)\\s*]$", RegexOption.IGNORE_CASE)
     private val WORD_TAG_REGEX = Regex("<(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?>([^<]+)")
 
     fun parseLrc(rawLrc: String): List<LyricsLine> {
         val rawTimed = mutableListOf<Triple<Long, String, List<WordTiming>>>()
+        var offsetMs = 0L
 
         rawLrc.lines().forEach { rawLine ->
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) return@forEach
+            OFFSET_TAG_REGEX.matchEntire(trimmed)?.let { om ->
+                offsetMs = om.groupValues[1].toLongOrNull() ?: 0L
+                return@forEach
+            }
             val lineMatches = LINE_TAG_REGEX.findAll(trimmed).toList()
             if (lineMatches.isEmpty()) return@forEach
 
@@ -886,13 +1037,15 @@ object LrcAndKaraokeParser {
             val cleanText = if (wordMatches.isNotEmpty()) {
                 val sb = StringBuilder()
                 wordMatches.forEachIndexed { idx, match ->
-                    val wStart = toMillis(match.groupValues[1], match.groupValues[2], match.groupValues[3])
+                    val wStart = (toMillis(match.groupValues[1], match.groupValues[2], match.groupValues[3]) - offsetMs)
+                        .coerceAtLeast(0L)
                     val wText = match.groupValues[4].trim()
                     if (wText.isNotEmpty()) {
                         if (sb.isNotEmpty()) sb.append(' ')
                         sb.append(wText)
                         val nextStart = wordMatches.getOrNull(idx + 1)?.let {
-                            toMillis(it.groupValues[1], it.groupValues[2], it.groupValues[3])
+                            (toMillis(it.groupValues[1], it.groupValues[2], it.groupValues[3]) - offsetMs)
+                                .coerceAtLeast(0L)
                         } ?: (wStart + 450L)
                         words += WordTiming(
                             text = wText,
@@ -906,18 +1059,23 @@ object LrcAndKaraokeParser {
                 content
             }
 
+            // Skip blank instrumental marker lines (e.g. "[00:47.19] ") so they don't steal activeIndex
+            if (cleanText.isBlank()) return@forEach
+
             lineMatches.forEach { m ->
-                val startMs = toMillis(m.groupValues[1], m.groupValues[2], m.groupValues[3])
+                val startMs = (toMillis(m.groupValues[1], m.groupValues[2], m.groupValues[3]) - offsetMs)
+                    .coerceAtLeast(0L)
                 rawTimed += Triple(startMs, cleanText, words)
             }
         }
 
         val sorted = rawTimed.sortedBy { it.first }
         return sorted.mapIndexed { idx, (startMs, text, words) ->
-            val nextStart = sorted.getOrNull(idx + 1)?.first ?: (startMs + 4_000L)
+            val nextStart = sorted.getOrNull(idx + 1)?.first ?: (startMs + 6_000L)
+            val cappedEnd = minOf(nextStart, startMs + 12_000L).coerceAtLeast(startMs + 400L)
             LyricsLine(
                 startMs = startMs,
-                endMs = nextStart.coerceAtLeast(startMs + 400L),
+                endMs = cappedEnd,
                 text = text,
                 words = words,
             )
