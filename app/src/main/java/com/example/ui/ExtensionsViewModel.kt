@@ -112,21 +112,37 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private val lastActiveTrackRef = MutableStateFlow<AudioTrack?>(null)
+    private val durationResyncedMediaIds = mutableSetOf<String>()
+
     /**
-     * Re-synthesizes estimated timestamps if the current track has plain (synthetic-sync) lyrics
-     * and the real player duration arrives after lyrics were loaded.
+     * Re-synthesizes estimated timestamps or re-fetches a better duration match when the real
+     * player duration arrives after lyrics were loaded.
      */
     fun onTrackDurationUpdated(mediaId: String?, durationMs: Long) {
         if (mediaId.isNullOrBlank() || durationMs <= 15_000L) return
         val current = _lyricsState.value
-        if (current.mediaId != mediaId) return
+        if (current.mediaId != mediaId || current.isLoading || current.isEditedByUser) return
         val res = current.result ?: return
-        if (!res.isSyntheticSync || res.lines.isEmpty()) return
-        val lastEnd = res.lines.lastOrNull()?.endMs ?: 0L
-        if (kotlin.math.abs(lastEnd - (durationMs * 0.94)) < 5_000L) return
-        val resynced = LrcAndKaraokeParser.synthesizeTimestamps(res.lines, durationMs)
-        val updated = applyRomanizationIfEnabled(res.copy(lines = resynced), current.showRomanized)
-        _lyricsState.update { it.copy(result = updated) }
+        if (res.isSyntheticSync && res.lines.isNotEmpty()) {
+            val lastEnd = res.lines.lastOrNull()?.endMs ?: 0L
+            if (kotlin.math.abs(lastEnd - (durationMs * 0.94)) >= 5_000L) {
+                val resynced = LrcAndKaraokeParser.synthesizeTimestamps(res.lines, durationMs)
+                val updated = applyRomanizationIfEnabled(res.copy(lines = resynced), current.showRomanized)
+                _lyricsState.update { it.copy(result = updated) }
+            }
+            return
+        }
+        // If synced lyrics were fetched while duration was missing/different by >12s, re-resolve once with real duration
+        val matchedDur = res.matchedDurationMs
+        if (res.provider == LyricsProviderId.LRCLIB &&
+            matchedDur > 10_000L &&
+            kotlin.math.abs(matchedDur - durationMs) > 12_000L &&
+            durationResyncedMediaIds.add(mediaId)
+        ) {
+            val activeTrack = lastActiveTrackRef.value?.takeIf { it.mediaId == mediaId } ?: return
+            retryOrSearchLyrics(activeTrack.copy(durationMs = durationMs), null, null)
+        }
     }
 
     private val _lyricsState = MutableStateFlow(
@@ -158,6 +174,19 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
     val extensionStatusBanner: StateFlow<String?> = _extensionStatusBanner.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            val currentSchema = lyricsPrefs.getInt(KEY_LYRICS_CACHE_SCHEMA, 0)
+            if (currentSchema < LYRICS_CACHE_SCHEMA_VERSION) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        lyricsDao.getAllLyricsSnapshot()
+                            .filter { !it.isEditedByUser }
+                            .forEach { lyricsDao.deleteLyrics(it.mediaId) }
+                    }
+                }
+                lyricsPrefs.edit().putInt(KEY_LYRICS_CACHE_SCHEMA, LYRICS_CACHE_SCHEMA_VERSION).apply()
+            }
+        }
         viewModelScope.launch {
             discordRpcClient.connectionState.collect { state ->
                 when (state) {
@@ -203,6 +232,7 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun onActiveTrackChanged(track: AudioTrack?) {
         val nextId = track?.mediaId
+        lastActiveTrackRef.value = track
         if (nextId == _lyricsState.value.mediaId && nextId != null) return
 
         lyricsJob?.cancel()
@@ -227,11 +257,13 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
         )
 
         lyricsJob = viewModelScope.launch {
-            // 1. Check Room cache / user-edited lyrics first
+            // 1. Check Room cache / user-edited lyrics first (validate synced LRC quality unless user-edited)
             val stored = withContext(Dispatchers.IO) { lyricsDao.getLyrics(track.mediaId) }
             if (stored != null) {
                 val parsed = parseStoredLyricsEntity(stored, track.durationMs)
-                if (parsed != null && parsed.lines.isNotEmpty()) {
+                val cacheHealthy = parsed != null && parsed.lines.isNotEmpty() &&
+                    (stored.isEditedByUser || parsed.isSyntheticSync || LrcAndKaraokeParser.isSyncedLrcHealthy(parsed.lines, track.durationMs))
+                if (cacheHealthy && parsed != null) {
                     val prepared = applyRomanizationIfEnabled(parsed, _lyricsState.value.showRomanized)
                     _lyricsState.update {
                         it.copy(
@@ -1032,5 +1064,7 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
         private const val LYRICS_PREFS_NAME = "lyrics_preferences"
         private const val LYRICS_OFFSETS_PREFS_NAME = "lyrics_sync_offsets"
         private const val KEY_ROMANIZE_EN = "romanize_lyrics_en"
+        private const val KEY_LYRICS_CACHE_SCHEMA = "lyrics_cache_schema_v"
+        private const val LYRICS_CACHE_SCHEMA_VERSION = 2
     }
 }

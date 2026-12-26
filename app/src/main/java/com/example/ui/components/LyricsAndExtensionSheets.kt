@@ -221,7 +221,7 @@ fun LyricsOverlaySheet(
         val adjustedPositionMs = (positionMs + lyricsState.syncOffsetMs).coerceAtLeast(0L)
         val activeIndex = remember(lines, adjustedPositionMs, isSynced) {
             if (!isSynced || lines.isEmpty()) -1
-            else lines.indexOfLast { adjustedPositionMs >= it.startMs }.coerceAtLeast(0)
+            else lines.indexOfLast { adjustedPositionMs >= it.startMs - 120L }
         }
         val listState = rememberLazyListState()
 

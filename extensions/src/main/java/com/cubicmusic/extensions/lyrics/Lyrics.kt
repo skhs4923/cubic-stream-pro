@@ -225,7 +225,7 @@ class LyricsEngine(
                 if (scored != null && scored.second > bestScore) {
                     bestResult = scored.first
                     bestScore = scored.second
-                    if (!bestResult.isSyntheticSync && bestScore >= 95.0) {
+                    if (!bestResult.isSyntheticSync && bestScore >= 135.0) {
                         return bestResult
                     }
                 }
@@ -256,8 +256,10 @@ class LyricsEngine(
             if (foldedCandT.isBlank()) continue
 
             var titleScore = tokenJaccard(targetTitle, candTitle)
+            var exactTitleBonus = 0.0
             if (foldedCandT == foldedTargetT) {
                 titleScore = 1.0
+                exactTitleBonus = 22.0
             } else if (foldedTargetT.length >= 3 &&
                 (foldedCandT.contains(foldedTargetT) || foldedTargetT.contains(foldedCandT))
             ) {
@@ -265,6 +267,19 @@ class LyricsEngine(
             }
             // Reject unrelated tracks that merely happen to share a similar duration
             if (titleScore < 0.25) continue
+
+            // Penalize mashups, remixes, slowed/reverb, covers, live versions unless requested
+            val lowerTarget = targetTitle.lowercase(Locale.US)
+            val lowerCand = candTitle.lowercase(Locale.US)
+            val variantPenalty = if (UNWANTED_VARIANT_WORDS.any { word ->
+                    val rx = Regex("\\b${Regex.escape(word)}\\b", RegexOption.IGNORE_CASE)
+                    rx.containsMatchIn(lowerCand) && !rx.containsMatchIn(lowerTarget)
+                }
+            ) {
+                -45.0
+            } else {
+                0.0
+            }
 
             val artistScore = if (targetArtist.isBlank()) {
                 0.5
@@ -284,20 +299,27 @@ class LyricsEngine(
             val durationScore = if (targetSec > 10.0 && candDurationSec > 10.0) {
                 val delta = kotlin.math.abs(candDurationSec - targetSec)
                 when {
-                    delta <= 3.0 -> 40.0
-                    delta <= 8.0 -> 28.0
-                    delta <= 15.0 -> 14.0
-                    delta <= LRCLIB_MAX_DURATION_DELTA_SEC -> 0.0
+                    delta <= 3.0 -> 45.0
+                    delta <= 8.0 -> 32.0
+                    delta <= 15.0 -> 16.0
+                    delta <= LRCLIB_MAX_DURATION_DELTA_SEC -> 4.0
                     delta <= LRCLIB_RELAXED_DURATION_DELTA_SEC -> -20.0
-                    else -> -55.0
+                    else -> -60.0
                 }
             } else {
                 0.0
             }
 
             val parsed = parseLrcLibEntry(mediaId, obj, durationMs) ?: continue
-            val syncBonus = if (!parsed.isSyntheticSync) 35.0 else 8.0
-            val totalScore = titleScore * 55.0 + artistScore * 30.0 + durationScore + syncBonus
+            val evalDurationMs = if (candDurationSec > 10.0) (candDurationSec * 1000.0).toLong() else durationMs
+            val lrcQualityBonus = if (!parsed.isSyntheticSync) {
+                LrcAndKaraokeParser.evaluateQuality(parsed.lines, evalDurationMs)
+            } else {
+                8.0
+            }
+            if (!parsed.isSyntheticSync && lrcQualityBonus < -40.0) continue
+
+            val totalScore = titleScore * 55.0 + exactTitleBonus + variantPenalty + artistScore * 30.0 + durationScore + lrcQualityBonus
             if (totalScore < 20.0) continue
 
             if (best == null || totalScore > best.second) {
@@ -348,9 +370,12 @@ class LyricsEngine(
     private fun parseLrcLibEntry(mediaId: String, obj: JSONObject, durationMs: Long): LyricsResult? {
         val synced = obj.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
         val plain = obj.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
+        val candDurSec = obj.optDouble("duration", -1.0)
+        val candDurMs = if (candDurSec > 10.0) (candDurSec * 1000.0).toLong() else 0L
         if (synced != null) {
             val lines = LrcAndKaraokeParser.parseLrc(synced)
-            if (lines.isNotEmpty()) {
+            val quality = LrcAndKaraokeParser.evaluateQuality(lines, if (candDurMs > 0L) candDurMs else durationMs)
+            if (lines.isNotEmpty() && quality >= -40.0) {
                 return LyricsResult(
                     mediaId = mediaId,
                     provider = LyricsProviderId.LRCLIB,
@@ -358,6 +383,7 @@ class LyricsEngine(
                     hasWordTiming = lines.any { it.words.isNotEmpty() },
                     lines = lines,
                     isSyntheticSync = false,
+                    matchedDurationMs = candDurMs,
                 )
             }
         }
@@ -760,6 +786,11 @@ class LyricsEngine(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val LRCLIB_MAX_DURATION_DELTA_SEC = 20.0
         private const val LRCLIB_RELAXED_DURATION_DELTA_SEC = 35.0
+        private val UNWANTED_VARIANT_WORDS = listOf(
+            "mashup", "remix", "slowed", "reverb", "sped up", "lofi", "lo-fi",
+            "8d", "karaoke", "instrumental", "cover", "medley", "ringtone", "status",
+            "tribute", "parody", "live", "unplugged", "acoustic",
+        )
 
         private val TIMED_TEXT_TRACK_REGEX = Regex("""<track\b([^>]+)/?>""", RegexOption.IGNORE_CASE)
         private val XML_ATTR_REGEX = Regex("""(\w+)\s*=\s*"([^"]*)"""")
@@ -1090,6 +1121,43 @@ object LrcAndKaraokeParser {
                 LyricsLine(startMs = 0L, endMs = 0L, text = text)
             }
     }
+
+    /**
+     * Evaluates whether parsed synced LRC lines look genuinely synchronized across the track.
+     * Returns >= 0 for healthy synced lyrics, or a strongly negative score for broken/mashup/bunched files
+     * (e.g., lines crammed < 0.55s apart or starting halfway through the song).
+     */
+    fun evaluateQuality(lines: List<LyricsLine>, durationMs: Long = 0L): Double {
+        if (lines.size < 4) return -80.0
+        val starts = lines.map { it.startMs }.sorted()
+        val uniqueBuckets = starts.map { it / 500L }.toSet().size
+        if (uniqueBuckets < starts.size * 0.5) return -90.0
+
+        var tinyGaps = 0
+        for (i in 1 until starts.size) {
+            if (starts[i] - starts[i - 1] < 550L) tinyGaps++
+        }
+        val tinyGapRatio = tinyGaps.toDouble() / (starts.size - 1).coerceAtLeast(1).toDouble()
+        if (tinyGapRatio > 0.35) return -90.0
+
+        var score = 35.0
+        if (tinyGapRatio > 0.15) score -= 20.0
+
+        val firstMs = starts.first()
+        val spanMs = starts.last() - firstMs
+        if (durationMs > 45_000L) {
+            if (firstMs > (durationMs * 0.42).toLong()) return -85.0
+            if (firstMs > (durationMs * 0.28).toLong()) score -= 25.0
+            if (spanMs < (durationMs * 0.22).toLong()) return -75.0
+            if (spanMs < (durationMs * 0.40).toLong()) score -= 20.0
+            if (spanMs >= (durationMs * 0.55).toLong()) score += 10.0
+        }
+        if (starts.size >= 12) score += 8.0
+        return score
+    }
+
+    fun isSyncedLrcHealthy(lines: List<LyricsLine>, durationMs: Long = 0L): Boolean =
+        evaluateQuality(lines, durationMs) >= -40.0
 
     /**
      * Synthesizes evenly spaced timestamps across [durationMs] for plain unsynced lyrics,

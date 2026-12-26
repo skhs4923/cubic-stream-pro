@@ -40,6 +40,7 @@ data class LyricsResult(
     val hasWordTiming: Boolean,
     val lines: List<LyricsLine>,
     val isSyntheticSync: Boolean = false,
+    val matchedDurationMs: Long = 0L,
 )
 
 data class CanvasAsset(
