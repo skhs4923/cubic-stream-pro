@@ -442,11 +442,11 @@ class PlayerServiceModern : MediaLibraryService() {
                 }
         }
 
-        // Persist last-played track, queue, and position (immediately on state transitions, every ~3s while playing)
-        serviceScope.launch {
+        // Persist last-played track, queue, and position off the main thread (immediately on transitions, every ~6s while playing)
+        serviceScope.launch(Dispatchers.IO) {
             PlaybackServiceBridge.playbackState
                 .distinctUntilChangedBy {
-                    listOf(it.currentTrack?.mediaId, it.currentIndex, it.isPlaying, it.shuffleEnabled, it.repeatMode, it.positionMs / 3_000L)
+                    listOf(it.currentTrack?.mediaId, it.currentIndex, it.isPlaying, it.shuffleEnabled, it.repeatMode, it.positionMs / 6_000L)
                 }
                 .collectLatest {
                     if (!YouTubeIFrameFallbackBridge.state.value.isActive) {
@@ -454,10 +454,10 @@ class PlayerServiceModern : MediaLibraryService() {
                     }
                 }
         }
-        serviceScope.launch {
+        serviceScope.launch(Dispatchers.IO) {
             YouTubeIFrameFallbackBridge.state
                 .distinctUntilChangedBy {
-                    listOf(it.isActive, it.track?.mediaId, it.currentIndex, it.isPlaying, it.shuffleEnabled, it.repeatMode, it.positionMs / 3_000L)
+                    listOf(it.isActive, it.track?.mediaId, it.currentIndex, it.isPlaying, it.shuffleEnabled, it.repeatMode, it.positionMs / 6_000L)
                 }
                 .collectLatest { ytState ->
                     if (ytState.isActive) {

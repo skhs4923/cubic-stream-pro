@@ -766,7 +766,7 @@ fun LyricsOverlaySheet(
                                         nextLineStartMs = nextStartMs,
                                         isActive = isActive,
                                         isSynced = isSynced,
-                                        positionMs = adjustedPositionMs,
+                                        positionMs = if (isActive) adjustedPositionMs else -1L,
                                         showRomanized = lyricsState.showRomanized,
                                         showTranslated = lyricsState.showTranslated,
                                         shareSelectionMode = shareSelectionMode,

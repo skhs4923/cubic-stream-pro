@@ -1018,48 +1018,52 @@ class CubicMusicViewModel(application: Application) : AndroidViewModel(applicati
 
     fun persistPlaybackSnapshot() {
         val yt = YouTubeIFrameFallbackBridge.state.value
-        if (yt.isActive && yt.track != null) {
-            LastPlaybackStateStore.save(
-                context = app,
-                track = yt.track,
-                queue = yt.queue.ifEmpty { listOf(yt.track) },
-                currentIndex = yt.currentIndex.coerceAtLeast(0),
-                positionMs = yt.positionMs.coerceAtLeast(0L),
-                durationMs = yt.durationMs.takeIf { it > 0L } ?: yt.track.durationMs,
-                shuffleEnabled = yt.shuffleEnabled,
-                repeatMode = yt.repeatMode,
-                wasYouTubeIframe = true,
-            )
-            return
-        }
         val exo = PlaybackServiceBridge.playbackState.value
-        val exoTrack = exo.currentTrack
-        if (exoTrack != null) {
-            LastPlaybackStateStore.save(
-                context = app,
-                track = exoTrack,
-                queue = exo.queue.ifEmpty { listOf(exoTrack) },
-                currentIndex = exo.currentIndex.coerceAtLeast(0),
-                positionMs = exo.positionMs.coerceAtLeast(0L),
-                durationMs = exo.durationMs.takeIf { it > 0L } ?: exoTrack.durationMs,
-                shuffleEnabled = exo.shuffleEnabled,
-                repeatMode = exo.repeatMode,
-                wasYouTubeIframe = false,
-            )
-            return
+        val restored = _restoredSnapshot.value
+        viewModelScope.launch(Dispatchers.IO) {
+            if (yt.isActive && yt.track != null) {
+                LastPlaybackStateStore.save(
+                    context = app,
+                    track = yt.track,
+                    queue = yt.queue.ifEmpty { listOf(yt.track) },
+                    currentIndex = yt.currentIndex.coerceAtLeast(0),
+                    positionMs = yt.positionMs.coerceAtLeast(0L),
+                    durationMs = yt.durationMs.takeIf { it > 0L } ?: yt.track.durationMs,
+                    shuffleEnabled = yt.shuffleEnabled,
+                    repeatMode = yt.repeatMode,
+                    wasYouTubeIframe = true,
+                )
+                return@launch
+            }
+            val exoTrack = exo.currentTrack
+            if (exoTrack != null) {
+                LastPlaybackStateStore.save(
+                    context = app,
+                    track = exoTrack,
+                    queue = exo.queue.ifEmpty { listOf(exoTrack) },
+                    currentIndex = exo.currentIndex.coerceAtLeast(0),
+                    positionMs = exo.positionMs.coerceAtLeast(0L),
+                    durationMs = exo.durationMs.takeIf { it > 0L } ?: exoTrack.durationMs,
+                    shuffleEnabled = exo.shuffleEnabled,
+                    repeatMode = exo.repeatMode,
+                    wasYouTubeIframe = false,
+                )
+                return@launch
+            }
+            if (restored != null) {
+                LastPlaybackStateStore.save(
+                    context = app,
+                    track = restored.track,
+                    queue = restored.queue,
+                    currentIndex = restored.currentIndex,
+                    positionMs = restored.positionMs,
+                    durationMs = restored.durationMs,
+                    shuffleEnabled = restored.shuffleEnabled,
+                    repeatMode = restored.repeatMode,
+                    wasYouTubeIframe = restored.wasYouTubeIframe,
+                )
+            }
         }
-        val restored = _restoredSnapshot.value ?: return
-        LastPlaybackStateStore.save(
-            context = app,
-            track = restored.track,
-            queue = restored.queue,
-            currentIndex = restored.currentIndex,
-            positionMs = restored.positionMs,
-            durationMs = restored.durationMs,
-            shuffleEnabled = restored.shuffleEnabled,
-            repeatMode = restored.repeatMode,
-            wasYouTubeIframe = restored.wasYouTubeIframe,
-        )
     }
 
     fun playTrackFromList(tracks: List<AudioTrack>, startIndex: Int, startPositionMs: Long = 0L) {
