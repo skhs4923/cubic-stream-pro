@@ -132,7 +132,7 @@ fun PlayerSurfaceBackdrop(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(36.dp)
+                    .blur(18.dp)
                     .alpha(0.42f),
             )
         }

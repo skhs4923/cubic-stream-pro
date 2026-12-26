@@ -121,8 +121,8 @@ class LyricsEngine(
     okHttpClient: OkHttpClient? = null,
 ) {
     private val httpClient: OkHttpClient = okHttpClient ?: OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
         .build()
 
     private val normalizedSimpUrl = simpMusicBaseUrl.trimEnd('/')
@@ -212,7 +212,7 @@ class LyricsEngine(
                 }
                 if (joinedFirstTwo.isNotBlank() && joinedFirstTwo !in this) add(joinedFirstTwo)
                 if (joinedAll.isNotBlank() && joinedAll != joinedFirstTwo && joinedAll !in this) add(joinedAll)
-            }
+            }.take(4)
 
             var bestResult: LyricsResult? = null
             var bestScore = Double.NEGATIVE_INFINITY
