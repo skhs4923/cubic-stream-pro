@@ -109,13 +109,23 @@ fun StartupSplashScreen(
                         .clip(RoundedCornerShape(32.dp))
                         .border(
                             width = 1.dp,
-                            color = SpotifyGreen.copy(alpha = 0.22f),
+                            color = if (isWinterThemeActive()) {
+                                Color(0xFF7DD3FC).copy(alpha = 0.45f)
+                            } else {
+                                SpotifyGreen.copy(alpha = 0.22f)
+                            },
                             shape = RoundedCornerShape(32.dp),
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.ic_music_stream_pro_logo),
+                        painter = painterResource(
+                            id = if (isWinterThemeActive()) {
+                                R.drawable.ic_music_stream_pro_logo_winter
+                            } else {
+                                R.drawable.ic_music_stream_pro_logo
+                            },
+                        ),
                         contentDescription = stringResource(id = R.string.app_name),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier

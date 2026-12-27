@@ -518,7 +518,13 @@ fun MusicStreamProTopBar(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 androidx.compose.foundation.Image(
-                    painter = androidx.compose.ui.res.painterResource(id = R.drawable.ic_music_stream_pro_logo),
+                    painter = androidx.compose.ui.res.painterResource(
+                        id = if (isWinterThemeActive()) {
+                            R.drawable.ic_music_stream_pro_logo_winter
+                        } else {
+                            R.drawable.ic_music_stream_pro_logo
+                        },
+                    ),
                     contentDescription = stringResource(R.string.app_name),
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier

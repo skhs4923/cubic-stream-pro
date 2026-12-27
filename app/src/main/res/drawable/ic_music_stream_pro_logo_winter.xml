@@ -1,0 +1,116 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+
+    <!-- Arctic rounded dark navy tile -->
+    <path android:pathData="M220,0 L804,0 Q1024,0 1024,220 L1024,804 Q1024,1024 804,1024 L220,1024 Q0,1024 0,804 L0,220 Q0,0 220,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="512"
+                android:centerY="450"
+                android:gradientRadius="614">
+                <item android:offset="0" android:color="#FF143652"/>
+                <item android:offset="0.65" android:color="#FF091B2C"/>
+                <item android:offset="1" android:color="#FF06101B"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Snowflake dots -->
+    <path android:fillColor="#A6E0F7FF" android:pathData="M176,200 A14,14 0 1,0 176,228 A14,14 0 1,0 176,200 Z"/>
+    <path android:fillColor="#99BAE6FD" android:pathData="M842,186 A12,12 0 1,0 842,210 A12,12 0 1,0 842,186 Z"/>
+    <path android:fillColor="#80E0F7FF" android:pathData="M876,775 A15,15 0 1,0 876,805 A15,15 0 1,0 876,775 Z"/>
+    <path android:fillColor="#8C7DD3FC" android:pathData="M152,761 A11,11 0 1,0 152,783 A11,11 0 1,0 152,761 Z"/>
+    <path android:fillColor="#B3FFFFFF" android:pathData="M282,130 A8,8 0 1,0 282,146 A8,8 0 1,0 282,130 Z"/>
+    <path android:fillColor="#A6FFFFFF" android:pathData="M754,119 A9,9 0 1,0 754,137 A9,9 0 1,0 754,119 Z"/>
+
+    <!-- Ice star sparkles -->
+    <path android:fillColor="#D9E0F7FF" android:pathData="M812,246 L821,275 L850,284 L821,293 L812,322 L803,293 L774,284 L803,275 Z"/>
+    <path android:fillColor="#BFBAE6FD" android:pathData="M214,708 L220,728 L240,734 L220,740 L214,760 L208,740 L188,734 L208,728 Z"/>
+
+    <!-- Soundwave frost arcs -->
+    <path
+        android:pathData="M168,355 A380,380 0 0,0 168,669"
+        android:strokeColor="#737DD3FC"
+        android:strokeWidth="18"
+        android:strokeLineCap="round"/>
+    <path
+        android:pathData="M856,355 A380,380 0 0,1 856,669"
+        android:strokeColor="#737DD3FC"
+        android:strokeWidth="18"
+        android:strokeLineCap="round"/>
+
+    <!-- Ice prism hexagon -->
+    <path
+        android:pathData="M466,218 Q512,190 558,218 L758,334 Q804,360 804,414 L804,610 Q804,664 758,690 L558,806 Q512,834 466,806 L266,690 Q220,664 220,610 L220,414 Q220,360 266,334 Z"
+        android:strokeWidth="28"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="204"
+                android:startY="122"
+                android:endX="840"
+                android:endY="901">
+                <item android:offset="0" android:color="#FF1D4B6A"/>
+                <item android:offset="0.55" android:color="#FF0E2C42"/>
+                <item android:offset="1" android:color="#FF081A29"/>
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="184"
+                android:startY="143"
+                android:endX="860"
+                android:endY="880">
+                <item android:offset="0" android:color="#FFE0F7FF"/>
+                <item android:offset="0.4" android:color="#FF38BDF8"/>
+                <item android:offset="0.78" android:color="#FF34F596"/>
+                <item android:offset="1" android:color="#FF1DB954"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Frosted play triangle -->
+    <path android:pathData="M442,342 Q418,329 418,356 L418,584 Q418,611 442,598 L646,484 Q670,470 646,456 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="418"
+                android:startY="329"
+                android:endX="670"
+                android:endY="611">
+                <item android:offset="0" android:color="#FFFFFFFF"/>
+                <item android:offset="0.45" android:color="#FFBAE6FD"/>
+                <item android:offset="1" android:color="#FF34F596"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Equalizer bars -->
+    <path android:fillColor="#FF7DD3FC" android:pathData="M443,646 L443,646 Q462,646 462,665 L462,695 Q462,714 443,714 Q424,714 424,695 L424,665 Q424,646 443,646 Z"/>
+    <path android:fillColor="#FF38BDF8" android:pathData="M512,626 L512,626 Q531,626 531,645 L531,699 Q531,718 512,718 Q493,718 493,699 L493,645 Q493,626 512,626 Z"/>
+    <path android:fillColor="#FF34F596" android:pathData="M581,650 L581,650 Q600,650 600,669 L600,693 Q600,712 581,712 Q562,712 562,693 L562,669 Q562,650 581,650 Z"/>
+
+    <!-- Snow cap resting on top ridge -->
+    <path android:pathData="M352,292 Q368,258 408,262 Q434,216 482,214 Q512,190 546,212 Q592,214 616,254 Q656,254 674,290 Q644,300 618,286 Q590,314 556,292 Q522,316 484,292 Q450,316 416,288 Q386,306 352,292 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="512"
+                android:startY="190"
+                android:endX="512"
+                android:endY="316">
+                <item android:offset="0" android:color="#FFFFFFFF"/>
+                <item android:offset="1" android:color="#FFBAE6FD"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#E6E0F7FF" android:pathData="M484,306 A10,10 0 1,0 484,326 A10,10 0 1,0 484,306 Z"/>
+    <path android:fillColor="#D9BAE6FD" android:pathData="M560,304 A8,8 0 1,0 560,320 A8,8 0 1,0 560,304 Z"/>
+</vector>
