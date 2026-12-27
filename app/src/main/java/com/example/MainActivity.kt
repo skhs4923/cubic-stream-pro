@@ -98,6 +98,7 @@ import com.example.ui.components.CommentsOverlaySheet
 import com.example.ui.components.CreateActionSheet
 import com.example.ui.components.FloatingCsvImportBubble
 import com.example.ui.components.LyricsOverlaySheet
+import com.example.ui.components.WinterYetiOverlay
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.MusicStreamProTopBar
 import com.example.ui.components.NowPlayingOverlay
@@ -204,6 +205,12 @@ class MainActivity : ComponentActivity() {
                         onUpdateDialogNotificationConsumed = { _openUpdateDialogFromNotification.value = false },
                         isSplashVisible = showStartupSplash,
                     )
+                    if (!showStartupSplash) {
+                        WinterYetiOverlay(
+                            isPlaying = playbackState.isPlaying,
+                            currentTrackId = playbackState.currentTrack?.mediaId,
+                        )
+                    }
                     StartupSplashScreen(visible = showStartupSplash)
                 }
             }

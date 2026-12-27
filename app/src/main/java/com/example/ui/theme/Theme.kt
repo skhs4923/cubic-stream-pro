@@ -169,7 +169,24 @@ fun CubicMusicTheme(
             if (useDark) CubicPitchBlackColorScheme else CubicLightColorScheme
         }
         CubicThemePaletteMode.STUDIO_OBSIDIAN -> {
-            if (useDark) CubicDarkColorScheme else CubicLightColorScheme
+            if (useDark) {
+                if (com.example.ui.components.isWinterThemeActive()) {
+                    CubicDarkColorScheme.copy(
+                        background = Color(0xFF0B1622),
+                        surface = Color(0xFF101F2E),
+                        surfaceContainerLowest = Color(0xFF071019),
+                        surfaceContainerLow = Color(0xFF101F2E),
+                        surfaceContainer = Color(0xFF14273A),
+                        surfaceContainerHigh = Color(0xFF1C3349),
+                        surfaceVariant = Color(0xFF1E3750),
+                        outlineVariant = Color(0xFF284866),
+                    )
+                } else {
+                    CubicDarkColorScheme
+                }
+            } else {
+                CubicLightColorScheme
+            }
         }
     }
 
