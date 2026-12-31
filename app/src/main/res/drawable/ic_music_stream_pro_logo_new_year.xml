@@ -1,0 +1,142 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+
+    <!-- Midnight velvet rounded tile -->
+    <path android:pathData="M220,0 L804,0 Q1024,0 1024,220 L1024,804 Q1024,1024 804,1024 L220,1024 Q0,1024 0,804 L0,220 Q0,0 220,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="512"
+                android:centerY="430"
+                android:gradientRadius="635">
+                <item android:offset="0" android:color="#FF271B4D"/>
+                <item android:offset="0.58" android:color="#FF110E24"/>
+                <item android:offset="1" android:color="#FF07060F"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft champagne gold center aura -->
+    <path android:pathData="M512,60 A420,420 0 1,0 512,900 A420,420 0 1,0 512,60 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="512"
+                android:centerY="470"
+                android:gradientRadius="420">
+                <item android:offset="0" android:color="#3DF5C451"/>
+                <item android:offset="0.55" android:color="#1AA78BFA"/>
+                <item android:offset="1" android:color="#00000000"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Champagne & rose confetti dots -->
+    <path android:fillColor="#CCFDE68A" android:pathData="M176,200 A14,14 0 1,0 176,228 A14,14 0 1,0 176,200 Z"/>
+    <path android:fillColor="#BFFB7185" android:pathData="M842,186 A12,12 0 1,0 842,210 A12,12 0 1,0 842,186 Z"/>
+    <path android:fillColor="#A6F5C451" android:pathData="M876,775 A15,15 0 1,0 876,805 A15,15 0 1,0 876,775 Z"/>
+    <path android:fillColor="#BFA78BFA" android:pathData="M152,761 A11,11 0 1,0 152,783 A11,11 0 1,0 152,761 Z"/>
+    <path android:fillColor="#D9FFFBEB" android:pathData="M282,130 A8,8 0 1,0 282,146 A8,8 0 1,0 282,130 Z"/>
+    <path android:fillColor="#CCFDE68A" android:pathData="M754,119 A9,9 0 1,0 754,137 A9,9 0 1,0 754,119 Z"/>
+
+    <!-- Confetti ribbon strokes -->
+    <path android:pathData="M192,306 L226,288" android:strokeColor="#D9F5C451" android:strokeWidth="12" android:strokeLineCap="round"/>
+    <path android:pathData="M786,684 L818,706" android:strokeColor="#CCFB7185" android:strokeWidth="12" android:strokeLineCap="round"/>
+    <path android:pathData="M242,806 L274,820" android:strokeColor="#BF34F596" android:strokeWidth="11" android:strokeLineCap="round"/>
+    <path android:pathData="M738,232 L764,212" android:strokeColor="#D9A78BFA" android:strokeWidth="10" android:strokeLineCap="round"/>
+
+    <!-- Crisp 4-point starburst fireworks -->
+    <path android:fillColor="#F2FDE68A" android:pathData="M812,246 L822,277 L854,287 L822,297 L812,328 L802,297 L770,287 L802,277 Z"/>
+    <path android:fillColor="#D9FB7185" android:pathData="M214,704 L221,726 L243,733 L221,740 L214,762 L207,740 L185,733 L207,726 Z"/>
+    <path android:fillColor="#E6FFFBEB" android:pathData="M312,204 L317,219 L332,224 L317,229 L312,244 L307,229 L292,224 L307,219 Z"/>
+
+    <!-- Soundwave champagne & violet arcs -->
+    <path
+        android:pathData="M168,355 A380,380 0 0,0 168,669"
+        android:strokeColor="#80F5C451"
+        android:strokeWidth="18"
+        android:strokeLineCap="round"/>
+    <path
+        android:pathData="M856,355 A380,380 0 0,1 856,669"
+        android:strokeColor="#8CA78BFA"
+        android:strokeWidth="18"
+        android:strokeLineCap="round"/>
+
+    <!-- New Year prism hexagon -->
+    <path
+        android:pathData="M466,218 Q512,190 558,218 L758,334 Q804,360 804,414 L804,610 Q804,664 758,690 L558,806 Q512,834 466,806 L266,690 Q220,664 220,610 L220,414 Q220,360 266,334 Z"
+        android:strokeWidth="28"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="184"
+                android:startY="122"
+                android:endX="860"
+                android:endY="901">
+                <item android:offset="0" android:color="#FF2B1F54"/>
+                <item android:offset="0.55" android:color="#FF161130"/>
+                <item android:offset="1" android:color="#FF0B081B"/>
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="164"
+                android:startY="122"
+                android:endX="860"
+                android:endY="901">
+                <item android:offset="0" android:color="#FFFFF7D6"/>
+                <item android:offset="0.35" android:color="#FFF5C451"/>
+                <item android:offset="0.7" android:color="#FFA78BFA"/>
+                <item android:offset="1" android:color="#FF1DB954"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Champagne gold play triangle -->
+    <path android:pathData="M442,342 Q418,329 418,356 L418,584 Q418,611 442,598 L646,484 Q670,470 646,456 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="418"
+                android:startY="329"
+                android:endX="670"
+                android:endY="611">
+                <item android:offset="0" android:color="#FFFFFBEB"/>
+                <item android:offset="0.48" android:color="#FFF5C451"/>
+                <item android:offset="1" android:color="#FFFB7185"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Equalizer bars -->
+    <path android:fillColor="#FFFDE68A" android:pathData="M443,646 L443,646 Q462,646 462,665 L462,695 Q462,714 443,714 Q424,714 424,695 L424,665 Q424,646 443,646 Z"/>
+    <path android:fillColor="#FFF5C451" android:pathData="M512,626 L512,626 Q531,626 531,645 L531,699 Q531,718 512,718 Q493,718 493,699 L493,645 Q493,626 512,626 Z"/>
+    <path android:fillColor="#FF34F596" android:pathData="M581,650 L581,650 Q600,650 600,669 L600,693 Q600,712 581,712 Q562,712 562,693 L562,669 Q562,650 581,650 Z"/>
+
+    <!-- Golden celebration crown / starburst crest on top vertex -->
+    <path
+        android:pathData="M448,224 L462,162 L496,192 L512,140 L528,192 L562,162 L576,224 Z"
+        android:strokeColor="#FFFFFBEB"
+        android:strokeWidth="6"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="448"
+                android:startY="140"
+                android:endX="576"
+                android:endY="224">
+                <item android:offset="0" android:color="#FFFFFBEB"/>
+                <item android:offset="0.55" android:color="#FFF5C451"/>
+                <item android:offset="1" android:color="#FFFB7185"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFBEB" android:pathData="M512,118 A12,12 0 1,0 512,142 A12,12 0 1,0 512,118 Z"/>
+</vector>

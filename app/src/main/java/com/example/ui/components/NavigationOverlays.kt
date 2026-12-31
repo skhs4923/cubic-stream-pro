@@ -517,12 +517,13 @@ fun MusicStreamProTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val seasonalEvent = rememberSeasonalEvent()
                 androidx.compose.foundation.Image(
                     painter = androidx.compose.ui.res.painterResource(
-                        id = if (isWinterThemeActive()) {
-                            R.drawable.ic_music_stream_pro_logo_winter
-                        } else {
-                            R.drawable.ic_music_stream_pro_logo
+                        id = when (seasonalEvent) {
+                            SeasonalEvent.NEW_YEAR -> R.drawable.ic_music_stream_pro_logo_new_year
+                            SeasonalEvent.WINTER -> R.drawable.ic_music_stream_pro_logo_winter
+                            SeasonalEvent.NONE -> R.drawable.ic_music_stream_pro_logo
                         },
                     ),
                     contentDescription = stringResource(R.string.app_name),

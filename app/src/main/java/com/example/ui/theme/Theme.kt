@@ -170,19 +170,32 @@ fun CubicMusicTheme(
         }
         CubicThemePaletteMode.STUDIO_OBSIDIAN -> {
             if (useDark) {
-                if (com.example.ui.components.isWinterThemeActive()) {
-                    CubicDarkColorScheme.copy(
-                        background = Color(0xFF0B1622),
-                        surface = Color(0xFF101F2E),
-                        surfaceContainerLowest = Color(0xFF071019),
-                        surfaceContainerLow = Color(0xFF101F2E),
-                        surfaceContainer = Color(0xFF14273A),
-                        surfaceContainerHigh = Color(0xFF1C3349),
-                        surfaceVariant = Color(0xFF1E3750),
-                        outlineVariant = Color(0xFF284866),
-                    )
-                } else {
-                    CubicDarkColorScheme
+                when (com.example.ui.components.rememberSeasonalEvent()) {
+                    com.example.ui.components.SeasonalEvent.WINTER -> {
+                        CubicDarkColorScheme.copy(
+                            background = Color(0xFF0B1622),
+                            surface = Color(0xFF101F2E),
+                            surfaceContainerLowest = Color(0xFF071019),
+                            surfaceContainerLow = Color(0xFF101F2E),
+                            surfaceContainer = Color(0xFF14273A),
+                            surfaceContainerHigh = Color(0xFF1C3349),
+                            surfaceVariant = Color(0xFF1E3750),
+                            outlineVariant = Color(0xFF284866),
+                        )
+                    }
+                    com.example.ui.components.SeasonalEvent.NEW_YEAR -> {
+                        CubicDarkColorScheme.copy(
+                            background = Color(0xFF0B0A16),
+                            surface = Color(0xFF121024),
+                            surfaceContainerLowest = Color(0xFF07060F),
+                            surfaceContainerLow = Color(0xFF121024),
+                            surfaceContainer = Color(0xFF18142E),
+                            surfaceContainerHigh = Color(0xFF221C3E),
+                            surfaceVariant = Color(0xFF261F46),
+                            outlineVariant = Color(0xFF3E3168),
+                        )
+                    }
+                    com.example.ui.components.SeasonalEvent.NONE -> CubicDarkColorScheme
                 }
             } else {
                 CubicLightColorScheme

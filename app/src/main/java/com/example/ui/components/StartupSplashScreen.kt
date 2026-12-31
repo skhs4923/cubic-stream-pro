@@ -99,6 +99,7 @@ fun StartupSplashScreen(
                         alpha = contentAlpha.value
                     },
             ) {
+                val seasonalEvent = rememberSeasonalEvent()
                 Box(
                     modifier = Modifier
                         .size(136.dp)
@@ -109,10 +110,10 @@ fun StartupSplashScreen(
                         .clip(RoundedCornerShape(32.dp))
                         .border(
                             width = 1.dp,
-                            color = if (isWinterThemeActive()) {
-                                Color(0xFF7DD3FC).copy(alpha = 0.45f)
-                            } else {
-                                SpotifyGreen.copy(alpha = 0.22f)
+                            color = when (seasonalEvent) {
+                                SeasonalEvent.NEW_YEAR -> Color(0xFFF5C451).copy(alpha = 0.55f)
+                                SeasonalEvent.WINTER -> Color(0xFF7DD3FC).copy(alpha = 0.45f)
+                                SeasonalEvent.NONE -> SpotifyGreen.copy(alpha = 0.22f)
                             },
                             shape = RoundedCornerShape(32.dp),
                         ),
@@ -120,10 +121,10 @@ fun StartupSplashScreen(
                 ) {
                     Image(
                         painter = painterResource(
-                            id = if (isWinterThemeActive()) {
-                                R.drawable.ic_music_stream_pro_logo_winter
-                            } else {
-                                R.drawable.ic_music_stream_pro_logo
+                            id = when (seasonalEvent) {
+                                SeasonalEvent.NEW_YEAR -> R.drawable.ic_music_stream_pro_logo_new_year
+                                SeasonalEvent.WINTER -> R.drawable.ic_music_stream_pro_logo_winter
+                                SeasonalEvent.NONE -> R.drawable.ic_music_stream_pro_logo
                             },
                         ),
                         contentDescription = stringResource(id = R.string.app_name),
