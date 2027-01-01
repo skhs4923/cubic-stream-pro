@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.os.Build
 import android.widget.Toast
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -1675,6 +1676,80 @@ fun AudioEngineDspScreen(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+        }
+
+        SettingsSectionLabel(text = "Diagnostics & Bug Reports")
+        SettingsGroupCard {
+            var autoBugReport by remember {
+                mutableStateOf(com.example.system.BugReporter.isAutoReportEnabled(context))
+            }
+            var bugReportStatus by remember { mutableStateOf<String?>(null) }
+            var sendingBugReport by remember { mutableStateOf(false) }
+            val bugScope = androidx.compose.runtime.rememberCoroutineScope()
+
+            SettingsSwitchRow(
+                title = "Auto-Report Errors to GitHub",
+                subtitle = "Automatically send sanitized crashes, WebView code 5, and download errors (no emails/tokens)",
+                checked = autoBugReport,
+                onCheckedChange = { enabled ->
+                    autoBugReport = enabled
+                    com.example.system.BugReporter.setAutoReportEnabled(context, enabled)
+                },
+                testTag = "auto_bug_report_switch",
+            )
+
+            if (bugReportStatus != null) {
+                Text(
+                    text = bugReportStatus.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = {
+                        sendingBugReport = true
+                        bugReportStatus = "Uploading sanitized logs..."
+                        bugScope.launch {
+                            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.example.system.BugReporter.sendManualDiagnostics(context)
+                            }
+                            sendingBugReport = false
+                            bugReportStatus = when (res) {
+                                is com.example.system.BugReportSendResult.SentToGitHub ->
+                                    if (res.deduplicated) "Updated existing GitHub issue ✓" else "Reported to GitHub ✓"
+                                com.example.system.BugReportSendResult.NotConfigured -> {
+                                    com.example.system.BugReporter.openManualGitHubIssue(context)
+                                    "Server token not set yet — opened pre-filled GitHub issue."
+                                }
+                                is com.example.system.BugReportSendResult.Failed ->
+                                    "Upload failed (${res.reason}). Tap Open Issue."
+                            }
+                        }
+                    },
+                    enabled = !sendingBugReport,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("send_diagnostics_button"),
+                ) {
+                    Text("Send Logs", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+
+                OutlinedButton(
+                    onClick = { com.example.system.BugReporter.openManualGitHubIssue(context) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("open_bug_issue_button"),
+                ) {
+                    Text("Open Issue", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

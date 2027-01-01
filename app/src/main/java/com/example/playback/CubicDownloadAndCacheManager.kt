@@ -1621,6 +1621,12 @@ class CubicDownloadAndCacheManager(
     }
 
     private suspend fun markFailedDownload(mediaId: String, reason: String) {
+        com.example.system.BugReporter.reportNonFatal(
+            category = "download",
+            title = "Download failed: ${reason.take(60)}",
+            details = "mediaId=$mediaId\nreason=$reason",
+            fingerprintSeed = "dl-${reason.take(40)}",
+        )
         database.downloadAndCacheDao().upsertDownload(
             DownloadEntryEntity(
                 mediaId = mediaId,

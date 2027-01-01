@@ -235,30 +235,32 @@ fun WinterYetiOverlay(
     var countdownText by remember { mutableStateOf(formatCountdown(newYearStartMillis() - System.currentTimeMillis())) }
     val pillVisible = !pillDismissed && nowMs < newYearPillEndMillis() && (winterActive || newYearActive)
 
-    // Trigger celebration when Winter switches live to New Year 2027 at 00:00:00 or on first New Year launch
+    // Play fireworks + golden confetti for ~5 seconds when opening the app during New Year 2027
+    // (or right at the live midnight transition), then stop cleanly so screens stay uncluttered.
     LaunchedEffect(season) {
         val prev = lastSeason
         lastSeason = season
         if (season == SeasonalEvent.NEW_YEAR) {
-            val alreadyGreeted = prefs.getBoolean(KEY_NY_2027_GREETED, false)
-            if (prev == SeasonalEvent.WINTER || !alreadyGreeted) {
-                if (prev == SeasonalEvent.WINTER) {
-                    pillDismissed = false
-                    prefs.edit().putBoolean(KEY_NY_PILL_DISMISSED, false).apply()
-                }
-                prefs.edit().putBoolean(KEY_NY_2027_GREETED, true).apply()
-                showMidnightBurst = true
-                burstToken++
+            if (prev == SeasonalEvent.WINTER) {
+                pillDismissed = false
+                prefs.edit().putBoolean(KEY_NY_PILL_DISMISSED, false).apply()
+            }
+            prefs.edit().putBoolean(KEY_NY_2027_GREETED, true).apply()
+            showMidnightBurst = true
+            burstToken++
+            if (prev == SeasonalEvent.WINTER) {
                 mood = YetiMood.DANCE
                 bubbleText = "Happy New Year 2027! 🎆"
                 moodToken++
             }
+        } else {
+            showMidnightBurst = false
         }
     }
 
     LaunchedEffect(burstToken) {
         if (burstToken > 0) {
-            delay(4_500L)
+            delay(5_000L)
             showMidnightBurst = false
         }
     }
@@ -326,8 +328,8 @@ fun WinterYetiOverlay(
         var offsetX by remember { mutableFloatStateOf((maxWpx - petSizePx - with(density) { 14.dp.toPx() }).coerceAtLeast(8f)) }
         var offsetY by remember { mutableFloatStateOf((maxHpx - petSizePx - minBottomMarginPx).coerceAtLeast(minTopPx)) }
 
-        // 1. Seasonal Atmosphere Layer: Snowfall (Winter) or Golden Confetti (New Year 2027)
-        if ((winterActive || newYearActive) && effectsEnabled) {
+        // 1. Seasonal Atmosphere Layer: Snowfall (Winter) or 5s Golden Confetti burst (New Year 2027)
+        if ((winterActive && effectsEnabled) || (newYearActive && showMidnightBurst)) {
             SeasonalParticlesLayer(
                 isNewYear = newYearActive,
                 modifier = Modifier.fillMaxSize(),
@@ -504,13 +506,14 @@ fun WinterYetiOverlay(
                                 bubbleText = if (newYearActive) "Party mode! 🎆" else "Woohoo! ❄️"
                                 moodToken++
                             }
-                            if (winterActive || newYearActive) {
-                                val toggleLabel = if (newYearActive) {
-                                    if (effectsEnabled) "🎆 Fireworks: On" else "🎆 Fireworks: Off"
-                                } else {
-                                    if (effectsEnabled) "❄️ Snow: On" else "❄️ Snow: Off"
+                            if (newYearActive) {
+                                YetiMenuRow("🎆 Replay Fireworks") {
+                                    menuOpen = false
+                                    showMidnightBurst = true
+                                    burstToken++
                                 }
-                                YetiMenuRow(toggleLabel) {
+                            } else if (winterActive) {
+                                YetiMenuRow(if (effectsEnabled) "❄️ Snow: On" else "❄️ Snow: Off") {
                                     effectsEnabled = !effectsEnabled
                                     prefs.edit().putBoolean(KEY_EFFECTS_ENABLED, effectsEnabled).apply()
                                     menuOpen = false

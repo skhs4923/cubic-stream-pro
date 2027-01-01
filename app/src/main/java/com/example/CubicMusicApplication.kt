@@ -98,6 +98,7 @@ class CubicMusicApplication : Application() {
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())
         }
+        com.example.system.BugReporter.install(this)
         createPlaybackNotificationChannel()
         localAudioScanner = LocalAudioScanner(applicationContext)
         dspPreferencesRepository = DspPreferencesRepository(applicationContext)

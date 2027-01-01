@@ -59,9 +59,10 @@ class InnertubeHttpClient(
 
     private val lastWorkingClientRef = AtomicReference(InnertubeClientType.WEB_REMIX)
     private val preferredDirectClientRef = AtomicReference<InnertubeClientType?>(null)
-    private val skipped403Clients: MutableSet<InnertubeClientType> = java.util.Collections.newSetFromMap(
-        java.util.concurrent.ConcurrentHashMap(),
-    )
+    private val skipped403CooldownUntilMs =
+        java.util.concurrent.ConcurrentHashMap<InnertubeClientType, Long>()
+    private val consecutive403Counts =
+        java.util.concurrent.ConcurrentHashMap<InnertubeClientType, Int>()
     private val loginRequiredCooldownUntilMs =
         java.util.concurrent.ConcurrentHashMap<InnertubeClientType, Long>()
     private val failedStreamUrls: MutableSet<String> = java.util.Collections.newSetFromMap(
@@ -75,7 +76,8 @@ class InnertubeHttpClient(
     fun setPreferredDirectClient(clientType: InnertubeClientType?) {
         if (clientType != null && clientType in InnertubeClientType.DIRECT_STREAM_FALLBACK_ORDER) {
             preferredDirectClientRef.set(clientType)
-            skipped403Clients.remove(clientType)
+            skipped403CooldownUntilMs.remove(clientType)
+            consecutive403Counts.remove(clientType)
             loginRequiredCooldownUntilMs.remove(clientType)
             lastWorkingClientRef.set(clientType)
         }
@@ -83,18 +85,36 @@ class InnertubeHttpClient(
 
     fun getPreferredDirectClient(): InnertubeClientType? = preferredDirectClientRef.get()
 
-    fun markClientFailedWith403(clientType: InnertubeClientType) {
-        if (clientType in InnertubeClientType.DIRECT_STREAM_FALLBACK_ORDER) {
-            skipped403Clients.add(clientType)
+    /**
+     * Applies a short cooldown (2 min) only after 3 consecutive HTTP 403 failures for a client,
+     * so a single restricted track never permanently kills a working client like NEWPIPE_EXTRACTOR.
+     * Returns true when the cooldown actually engaged.
+     */
+    fun markClientFailedWith403(clientType: InnertubeClientType): Boolean {
+        if (clientType !in InnertubeClientType.DIRECT_STREAM_FALLBACK_ORDER) return false
+        val count = (consecutive403Counts[clientType] ?: 0) + 1
+        consecutive403Counts[clientType] = count
+        if (count >= CLIENT_403_SKIP_THRESHOLD) {
+            skipped403CooldownUntilMs[clientType] = System.currentTimeMillis() + CLIENT_403_COOLDOWN_MS
+            consecutive403Counts[clientType] = 0
             if (preferredDirectClientRef.get() == clientType) {
                 preferredDirectClientRef.set(null)
             }
+            return true
         }
+        return false
     }
 
     fun restoreSkipped403Clients(clients: Set<InnertubeClientType>) {
-        skipped403Clients.clear()
-        skipped403Clients.addAll(clients.filter { it in InnertubeClientType.DIRECT_STREAM_FALLBACK_ORDER })
+        skipped403CooldownUntilMs.clear()
+        consecutive403Counts.clear()
+        val until = System.currentTimeMillis() + CLIENT_403_COOLDOWN_MS
+        clients.filter { it in InnertubeClientType.DIRECT_STREAM_FALLBACK_ORDER }.forEach {
+            // Do not blindly lock out NEWPIPE_EXTRACTOR from stale persisted state across restarts
+            if (it != InnertubeClientType.NEWPIPE_EXTRACTOR) {
+                skipped403CooldownUntilMs[it] = until
+            }
+        }
     }
 
     fun markStreamUrlFailed(url: String) {
@@ -130,13 +150,16 @@ class InnertubeHttpClient(
             }
         }
         val now = System.currentTimeMillis()
+        val coolingDown403 = skipped403CooldownUntilMs
+            .filterValues { it > now }
+            .keys
         val coolingDown = loginRequiredCooldownUntilMs
             .filterValues { it > now }
             .keys
-        val filtered = ordered.filterNot { it in excludeClients || it in skipped403Clients || it in coolingDown }
+        val filtered = ordered.filterNot { it in excludeClients || it in coolingDown403 || it in coolingDown }
         // If everything except a skipped client was excluded, still never retry explicitly excluded clients
         return filtered.ifEmpty {
-            ordered.filterNot { it in excludeClients || (it == InnertubeClientType.IOS && it in skipped403Clients) }
+            ordered.filterNot { it in excludeClients || (it == InnertubeClientType.IOS && it in coolingDown403) }
         }
     }
 
@@ -988,6 +1011,8 @@ class InnertubeHttpClient(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
         private val EXPIRE_PARAM_REGEX = Regex("[?&]expire=(\\d+)")
         private const val LOGIN_REQUIRED_COOLDOWN_MS = 10L * 60L * 1000L
+        private const val CLIENT_403_SKIP_THRESHOLD = 3
+        private const val CLIENT_403_COOLDOWN_MS = 2L * 60L * 1000L
         private val VARIANT_PATTERNS: List<Pair<Regex, Regex>> = listOf(
             Regex("\\bremix\\b") to Regex("\\bremix\\b"),
             Regex("\\bcover\\b") to Regex("\\bcover\\b"),

@@ -880,6 +880,12 @@ object YouTubeIFrameFallbackBridge {
             else -> "YouTube playback error (code $errorCode)"
         }
         Timber.e("YouTube WebView playback failed for %s: %s", _state.value.videoId, readable)
+        com.example.system.BugReporter.reportNonFatal(
+            category = "webview-playback",
+            title = readable,
+            details = "videoId=${_state.value.videoId.orEmpty()}\nerrorCode=$errorCode",
+            fingerprintSeed = "yt-webview-$errorCode",
+        )
         _state.update {
             it.copy(
                 isPlaying = false,
@@ -1193,7 +1199,7 @@ object YouTubeIFrameFallbackBridge {
                 var v = getVideo();
                 if (!v) {
                   missingVideoPolls++;
-                  if (missingVideoPolls >= 34) {
+                  if (missingVideoPolls >= 60) {
                     clearInterval(window.__cubicWatchTimer);
                     window.__cubicWatchTimer = null;
                     CubicBridge.onError(5);

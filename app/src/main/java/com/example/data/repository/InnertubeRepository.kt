@@ -191,9 +191,13 @@ class InnertubeRepository(
     fun recordClientFailedWith403(clientName: String) {
         val type = InnertubeClientType.entries.firstOrNull { it.clientName == clientName } ?: return
         if (type in InnertubeClientType.DIRECT_STREAM_FALLBACK_ORDER) {
-            client.markClientFailedWith403(type)
-            streamClientPreferences?.recordClientFailedWith403(type)
-            Timber.w("Marked stream client %s as HTTP 403-skipped", type.clientName)
+            val tripped = client.markClientFailedWith403(type)
+            if (tripped && type != InnertubeClientType.NEWPIPE_EXTRACTOR) {
+                streamClientPreferences?.recordClientFailedWith403(type)
+                Timber.w("Marked stream client %s as HTTP 403-skipped (cooldown)", type.clientName)
+            } else {
+                Timber.w("HTTP 403 recorded for %s (trippedCooldown=%s)", type.clientName, tripped)
+            }
         }
     }
 
