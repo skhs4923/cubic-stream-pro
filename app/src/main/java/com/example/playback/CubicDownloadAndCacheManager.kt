@@ -904,6 +904,68 @@ class CubicDownloadAndCacheManager(
                             delay(150L)
                             continue
                         }
+                        // Last-chance fallback: try an alternate audio/Topic upload when the primary videoId 403s across clients
+                        val altQuery = "${track.title} ${track.artists.firstOrNull().orEmpty()}".trim()
+                        val altMatches = runCatching {
+                            innertubeRepository.search(
+                                query = altQuery,
+                                filter = com.cubicmusic.innertube.SearchFilter.SONGS,
+                            ).tracks.filter { it.mediaId != track.mediaId }.take(3)
+                        }.getOrDefault(emptyList())
+                        for (alt in altMatches) {
+                            val altResolved = innertubeRepository.resolvePlayableAudioTrack(
+                                track = alt,
+                                source = TrackSource.PLAYLIST,
+                                forceRefresh = true,
+                                excludeClients = emptySet(),
+                                timeoutMs = null,
+                                validateReachability = true,
+                            ).getOrNull()
+                            if (altResolved != null && (altResolved.uri.startsWith("http://") || altResolved.uri.startsWith("https://"))) {
+                                val altUa = altResolved.streamUserAgent
+                                    ?: innertubeRepository.lookupUserAgentForUrl(altResolved.uri)
+                                    ?: InnertubeClientType.DEFAULT_STREAM_USER_AGENT
+                                val altOutcome = downloadAudioStreamFast(
+                                    mediaId = mediaId,
+                                    title = track.title,
+                                    streamUrl = altResolved.uri,
+                                    userAgent = altUa,
+                                    clientLabel = "${altResolved.resolvedClientName ?: "DIRECT"}-ALT",
+                                    finalFile = finalFile,
+                                    partFile = partFile,
+                                    partialCache = null,
+                                )
+                                if (altOutcome is StreamDownloadOutcome.Success) {
+                                    Timber.i("Recovered 403 download for %s via alternate upload %s", mediaId, alt.mediaId)
+                                    if (finalFile.exists()) finalFile.delete()
+                                    if (!partFile.renameTo(finalFile)) {
+                                        partFile.copyTo(finalFile, overwrite = true)
+                                        runCatching { partFile.delete() }
+                                    }
+                                    val altValidation = CorruptFileValidator.validate(finalFile, altOutcome.expectedBytes)
+                                    if (altValidation is FileValidationResult.Healthy) {
+                                        database.downloadAndCacheDao().upsertDownload(
+                                            DownloadEntryEntity(
+                                                mediaId = mediaId,
+                                                localFilePath = finalFile.absolutePath,
+                                                status = DownloadStatus.COMPLETED,
+                                                progressPercent = 100,
+                                                expectedBytes = if (altOutcome.expectedBytes > 0L) altOutcome.expectedBytes else altValidation.actualBytes,
+                                                actualBytes = altValidation.actualBytes,
+                                                checksumSha256 = altValidation.checksumSha256,
+                                                verifiedAtMs = System.currentTimeMillis(),
+                                                errorMessage = null,
+                                                updatedAtMs = System.currentTimeMillis(),
+                                            ),
+                                        )
+                                        _sessionBatchSummary.update { it.copy(completedCount = it.completedCount + 1) }
+                                        scope.launch { cacheOfflineArtwork(mediaId, alt.thumbnailUrl ?: track.thumbnailUrl) }
+                                        return
+                                    }
+                                }
+                                runCatching { partFile.delete() }
+                            }
+                        }
                         markFailedDownload(mediaId, outcome.message)
                         return
                     }
@@ -1128,7 +1190,42 @@ class CubicDownloadAndCacheManager(
             okHttpClient.newCall(firstReq).execute().use { resp ->
                 val code = resp.code
                 if (code == 403) {
-                    return StreamDownloadOutcome.Http403("HTTP 403 ($clientLabel)")
+                    // Some googlevideo URLs reject Range headers with 403 while permitting a plain GET
+                    val plainReq = Request.Builder()
+                        .url(streamUrl)
+                        .header("User-Agent", userAgent)
+                        .get()
+                        .build()
+                    okHttpClient.newCall(plainReq).execute().use { plainResp ->
+                        if (plainResp.code == 403) {
+                            return StreamDownloadOutcome.Http403("HTTP 403 ($clientLabel)")
+                        }
+                        if (plainResp.code != 200) {
+                            return if (plainResp.code in 500..599 || plainResp.code == 429) {
+                                StreamDownloadOutcome.RetryableError("HTTP ${plainResp.code} on plain GET ($clientLabel)")
+                            } else {
+                                StreamDownloadOutcome.FatalCorrupt("HTTP ${plainResp.code} on plain GET")
+                            }
+                        }
+                        val plainBody = plainResp.body
+                            ?: return StreamDownloadOutcome.RetryableError("Empty HTTP body from audio server")
+                        val expected = plainBody.contentLength().coerceAtLeast(0L)
+                        var written = 0L
+                        FileOutputStream(partFile).use { output ->
+                            plainBody.byteStream().use { input ->
+                                val buffer = ByteArray(64 * 1024)
+                                var read = input.read(buffer)
+                                while (read != -1) {
+                                    if (_isPaused.value) return StreamDownloadOutcome.Paused
+                                    output.write(buffer, 0, read)
+                                    written += read
+                                    reportProgress(written, expected)
+                                    read = input.read(buffer)
+                                }
+                            }
+                        }
+                        return StreamDownloadOutcome.Success(expectedBytes = if (expected > 0L) expected else written)
+                    }
                 }
                 if (code != 200 && code != 206) {
                     val msg = "HTTP $code while downloading audio stream"
@@ -1621,12 +1718,17 @@ class CubicDownloadAndCacheManager(
     }
 
     private suspend fun markFailedDownload(mediaId: String, reason: String) {
-        com.example.system.BugReporter.reportNonFatal(
-            category = "download",
-            title = "Download failed: ${reason.take(60)}",
-            details = "mediaId=$mediaId\nreason=$reason",
-            fingerprintSeed = "dl-${reason.take(40)}",
-        )
+        val isTransientOffline = reason.contains("Unable to resolve host", true) ||
+            reason.contains("UnknownHostException", true) ||
+            reason.contains("Failed to connect", true)
+        if (!isTransientOffline) {
+            com.example.system.BugReporter.reportNonFatal(
+                category = "download",
+                title = "Download failed: ${reason.take(60)}",
+                details = "mediaId=$mediaId\nreason=$reason",
+                fingerprintSeed = "dl-${reason.take(40)}",
+            )
+        }
         database.downloadAndCacheDao().upsertDownload(
             DownloadEntryEntity(
                 mediaId = mediaId,

@@ -18,8 +18,22 @@ class FallbackStreamAndMetadataResolver(
     private val omadaBaseUrl: String = "https://api.omada.cafe",
 ) {
     private val normalizedBaseUrl: String = omadaBaseUrl.trimEnd('/')
+    @Volatile
+    private var omadaCooldownUntilMs: Long = 0L
+
+    private fun isOmadaCoolingDown(): Boolean = System.currentTimeMillis() < omadaCooldownUntilMs
+
+    private fun recordOmadaFailure(t: Throwable) {
+        val cooldownMs = when (t) {
+            is javax.net.ssl.SSLException -> 60L * 60L * 1000L // 1 hour for broken cert
+            is java.net.ConnectException, is java.net.SocketTimeoutException -> 10L * 60L * 1000L // 10 min
+            else -> 2L * 60L * 1000L
+        }
+        omadaCooldownUntilMs = System.currentTimeMillis() + cooldownMs
+    }
 
     suspend fun resolveStreamViaOmada(videoId: String): StreamSourceCandidate? = withContext(Dispatchers.IO) {
+        if (isOmadaCoolingDown()) return@withContext null
         val cleanId = PoTokenAndSignatureEngine.normalizeMediaId(videoId)
         val url = "$normalizedBaseUrl/streams/$cleanId"
         try {
@@ -54,7 +68,8 @@ class FallbackStreamAndMetadataResolver(
                 best
             }
         } catch (t: Throwable) {
-            Timber.w(t, "Omada stream fallback failed for %s", cleanId)
+            recordOmadaFailure(t)
+            Timber.w(t, "Omada stream fallback failed for %s (cooling down)", cleanId)
             null
         }
     }
@@ -111,6 +126,9 @@ class FallbackStreamAndMetadataResolver(
     }
 
     suspend fun searchViaOmada(query: String): InnertubeSearchResult = withContext(Dispatchers.IO) {
+        if (isOmadaCoolingDown()) {
+            return@withContext InnertubeSearchResult(query = query, resolvedViaFallback = true)
+        }
         val encoded = URLEncoder.encode(query, "UTF-8")
         val url = "$normalizedBaseUrl/search?q=$encoded&filter=music_songs"
         try {
@@ -151,12 +169,14 @@ class FallbackStreamAndMetadataResolver(
                 )
             }
         } catch (t: Throwable) {
-            Timber.w(t, "Omada search fallback failed for query=%s", query)
+            recordOmadaFailure(t)
+            Timber.w(t, "Omada search fallback failed for query=%s (cooling down)", query)
             InnertubeSearchResult(query = query, resolvedViaFallback = true)
         }
     }
 
     suspend fun fetchCommentsViaOmada(videoId: String): List<InnertubeComment> = withContext(Dispatchers.IO) {
+        if (isOmadaCoolingDown()) return@withContext emptyList()
         val cleanId = PoTokenAndSignatureEngine.normalizeMediaId(videoId)
         val url = "$normalizedBaseUrl/comments/$cleanId"
         try {
